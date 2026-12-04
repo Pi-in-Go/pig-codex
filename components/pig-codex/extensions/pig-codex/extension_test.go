@@ -370,16 +370,22 @@ type wireEnvelope struct {
 }
 
 type testHost struct {
-	t        *testing.T
-	conn     net.Conn
-	writeMu  sync.Mutex
-	mu       sync.Mutex
-	handlers map[string]int
-	statuses map[string]string
-	messages []string
-	notifies []string
-	respCh   map[string]chan wireEnvelope
-	done     chan struct{}
+	t              *testing.T
+	conn           net.Conn
+	writeMu        sync.Mutex
+	mu             sync.Mutex
+	handlers       map[string]int
+	commands       []string
+	statuses       map[string]string
+	messages       []string
+	userMessages   []string
+	notifies       []string
+	confirmPrompts []string
+	selectQueue    []any
+	inputQueue     []any
+	confirmResult  bool
+	respCh         map[string]chan wireEnvelope
+	done           chan struct{}
 }
 
 func startExtensionHarness(t *testing.T, cwd string) (*testHost, func()) {
@@ -411,6 +417,9 @@ func startExtensionHarness(t *testing.T, cwd string) (*testHost, func()) {
 			Event     string `json:"event"`
 			HandlerID int    `json:"handler_id"`
 		} `json:"handlers"`
+		Commands []struct {
+			Name string `json:"name"`
+		} `json:"commands"`
 	}
 	if err := json.Unmarshal(regEnv.Register, &regPayload); err != nil {
 		t.Fatalf("unmarshal register: %v", err)
@@ -418,7 +427,9 @@ func startExtensionHarness(t *testing.T, cwd string) (*testHost, func()) {
 	for _, hd := range regPayload.Handlers {
 		h.handlers[hd.Event] = hd.HandlerID
 	}
-
+	for _, cmd := range regPayload.Commands {
+		h.commands = append(h.commands, cmd.Name)
+	}
 	// Send ready frame in TUI mode.
 	readyPayload, _ := json.Marshal(map[string]any{
 		"cwd":    cwd,
@@ -505,6 +516,35 @@ func (h *testHost) handleHostCall(id, method string, args map[string]any) {
 		h.mu.Lock()
 		h.notifies = append(h.notifies, msg)
 		h.mu.Unlock()
+	case "ui.select":
+		h.mu.Lock()
+		if len(h.selectQueue) > 0 {
+			val := h.selectQueue[0]
+			h.selectQueue = h.selectQueue[1:]
+			result = map[string]any{"ok": true, "selected": val}
+		} else if opts, ok := args["options"].([]any); ok && len(opts) > 0 {
+			result = map[string]any{"ok": true, "selected": opts[0]}
+		} else {
+			result = map[string]any{"ok": false}
+		}
+		h.mu.Unlock()
+	case "ui.input":
+		h.mu.Lock()
+		if len(h.inputQueue) > 0 {
+			val := h.inputQueue[0]
+			h.inputQueue = h.inputQueue[1:]
+			result = map[string]any{"ok": true, "text": val}
+		} else {
+			result = map[string]any{"ok": true, "text": "test-input"}
+		}
+		h.mu.Unlock()
+	case "ui.confirm":
+		msg, _ := args["message"].(string)
+		h.mu.Lock()
+		h.confirmPrompts = append(h.confirmPrompts, msg)
+		confirmed := h.confirmResult
+		h.mu.Unlock()
+		result = map[string]any{"confirmed": confirmed}
 	case "sendMessage":
 		content, _ := args["content"].(string)
 		if content == "" {
@@ -515,6 +555,17 @@ func (h *testHost) handleHostCall(id, method string, args map[string]any) {
 		h.mu.Lock()
 		h.messages = append(h.messages, content)
 		h.mu.Unlock()
+	case "sendUserMessage":
+		content, _ := args["content"].(string)
+		h.mu.Lock()
+		h.userMessages = append(h.userMessages, content)
+		h.mu.Unlock()
+	case "getCommands":
+		result = map[string]any{
+			"commands": []map[string]any{
+				{"name": "demo-skill", "description": "Demo skill", "source": "skill"},
+			},
+		}
 	case "getContextUsage":
 		result = map[string]any{"tokens": 1234, "percent": 12.5}
 	case "setModelNamed":
@@ -613,15 +664,26 @@ func (h *testHost) codexState() CodexState {
 	return st
 }
 
-func (h *testHost) lastMessage() string {
+func (h *testHost) lastOutput() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.messages) == 0 {
-		return ""
+	if len(h.notifies) > 0 {
+		return h.notifies[len(h.notifies)-1]
 	}
-	return h.messages[len(h.messages)-1]
+	if len(h.messages) > 0 {
+		return h.messages[len(h.messages)-1]
+	}
+	return ""
 }
 
+func (h *testHost) lastUserMessage() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.userMessages) == 0 {
+		return ""
+	}
+	return h.userMessages[len(h.userMessages)-1]
+}
 func TestExtensionLifecycleToolsAndSlashCommands(t *testing.T) {
 	ws := t.TempDir()
 	pigCfg := filepath.Join(t.TempDir(), "pig-codex.json")
@@ -688,8 +750,8 @@ func TestExtensionLifecycleToolsAndSlashCommands(t *testing.T) {
 
 	// /diff outside a git repo returns "Not a git repository."
 	h.sendRequest("cmd-diff", map[string]any{"method": "command", "tool": "diff", "args": ""})
-	if !strings.Contains(h.lastMessage(), "Not a git repository.") {
-		t.Fatalf("expected 'Not a git repository.' from /diff, got %q", h.lastMessage())
+	if !strings.Contains(h.lastOutput(), "Not a git repository.") {
+		t.Fatalf("expected 'Not a git repository.' from /diff, got %q", h.lastOutput())
 	}
 
 	h.sendRequest("cmd-approvals", map[string]any{"method": "command", "tool": "approvals", "args": "never"})
@@ -702,33 +764,314 @@ func TestExtensionLifecycleToolsAndSlashCommands(t *testing.T) {
 		t.Fatalf("expected effort=high")
 	}
 
-	h.sendRequest("cmd-statusline", map[string]any{"method": "command", "tool": "statusline", "args": "model effort git"})
-	if sl := h.codexState().Statusline; len(sl) != 3 || sl[0] != "model" {
+	h.sendRequest("cmd-statusline", map[string]any{"method": "command", "tool": "statusline", "args": "model-with-reasoning current-dir git-branch"})
+	if sl := h.codexState().Statusline; len(sl) != 3 || sl[0] != "model-with-reasoning" {
 		t.Fatalf("unexpected statusline: %v", sl)
 	}
 
 	h.sendRequest("cmd-status", map[string]any{"method": "command", "tool": "status", "args": ""})
-	if !strings.Contains(h.lastMessage(), "Codex Status") {
-		t.Fatalf("unexpected /status output: %q", h.lastMessage())
+	if out := h.lastOutput(); !strings.Contains(out, "PiG-Codex Status") || !strings.Contains(out, "Overview") || !strings.Contains(out, "Configuration") || !strings.Contains(out, "Session") {
+		t.Fatalf("unexpected /status output: %q", out)
 	}
 
 	h.sendRequest("cmd-debug", map[string]any{"method": "command", "tool": "debug-config", "args": ""})
-	if !strings.Contains(h.lastMessage(), "Codex Resolved Config") {
-		t.Fatalf("unexpected /debug-config output: %q", h.lastMessage())
+	if !strings.Contains(h.lastOutput(), "PiG-Codex Resolved Config") {
+		t.Fatalf("unexpected /debug-config output: %q", h.lastOutput())
 	}
 
 	h.sendRequest("cmd-help", map[string]any{"method": "command", "tool": "help", "args": ""})
-	if !strings.Contains(h.lastMessage(), "/approvals") {
-		t.Fatalf("unexpected /help output: %q", h.lastMessage())
+	if !strings.Contains(h.lastOutput(), "/permissions") || !strings.Contains(h.lastOutput(), "/review") {
+		t.Fatalf("unexpected /help output: %q", h.lastOutput())
 	}
 
-	// 4. session_shutdown cleanly stops background git probes
+	// Verify /model is NOT registered by the extension (handled by PiG built-in /model).
+	for _, name := range h.commands {
+		if name == "model" {
+			t.Fatalf("extension must not register /model (conflicts with built-in /model)")
+		}
+	}
+
+	// 4. session_shutdown cleanly stops background git probes and exec sessions
 	h.sendRequest("ev-shutdown", map[string]any{
 		"method":     "event",
 		"event":      "session_shutdown",
 		"handler_id": h.handlers["session_shutdown"],
 		"args":       map[string]any{},
 	})
+}
+
+func TestNewCommandsAndToolsParity(t *testing.T) {
+	home := t.TempDir()
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Include malformed line + MCP server + project_doc_max_bytes to verify warnings & /mcp.
+	tomlData := strings.Join([]string{
+		`model_reasoning_effort = "xhigh"`,
+		`project_doc_max_bytes = 24`,
+		`bad line without equals`,
+		``,
+		`[mcp_servers.docs]`,
+		`command = "npx"`,
+		`args = ["-y", "docs-mcp"]`,
+		`enabled = true`,
+		``,
+		`[mcp_servers.remote]`,
+		`url = "https://mcp.example.com"`,
+		`enabled = false`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(tomlData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("This AGENTS.md file is longer than 24 bytes and will be truncated.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pigCfg := filepath.Join(t.TempDir(), "pig-codex.json")
+	t.Setenv("CODEX_HOME", codexDir)
+	t.Setenv("PIG_CODEX_CONFIG", pigCfg)
+	t.Setenv("PIG_CODEX_STOCK_TUI", "")
+
+	h, cleanup := startExtensionHarness(t, ws)
+	defer cleanup()
+
+	h.sendRequest("ev-start", map[string]any{
+		"method":     "event",
+		"event":      "session_start",
+		"handler_id": h.handlers["session_start"],
+		"args":       map[string]any{},
+	})
+
+	// Warnings from malformed TOML + AGENTS.md truncation must be published in CodexState.
+	st := h.codexState()
+	if len(st.Warnings) < 2 {
+		t.Fatalf("expected >= 2 warnings (malformed TOML + AGENTS truncation), got %v", st.Warnings)
+	}
+	if st.Effort != string(EffortXHigh) {
+		t.Fatalf("expected effort=xhigh without warning, got %q", st.Effort)
+	}
+
+	// /init submits AGENTS.md generation prompt via SendUserMessage.
+	h.sendRequest("cmd-init", map[string]any{"method": "command", "tool": "init", "args": ""})
+	if !strings.Contains(h.lastUserMessage(), "Repository Guidelines") {
+		t.Fatalf("expected /init to submit AGENTS.md prompt, got %q", h.lastUserMessage())
+	}
+
+	// /permissions interactive picker & inline arg.
+	h.mu.Lock()
+	h.selectQueue = []any{"Read Only — on-request + read-only"}
+	h.mu.Unlock()
+	h.sendRequest("cmd-perm-pick", map[string]any{"method": "command", "tool": "permissions", "args": ""})
+	if st := h.codexState(); st.ApprovalPolicy != string(ApprovalOnRequest) || st.SandboxMode != string(SandboxReadOnly) {
+		t.Fatalf("expected Read Only preset, got pol=%s sb=%s", st.ApprovalPolicy, st.SandboxMode)
+	}
+	h.sendRequest("cmd-perm-inline", map[string]any{"method": "command", "tool": "permissions", "args": "full-access"})
+	if st := h.codexState(); st.ApprovalPolicy != string(ApprovalNever) || st.SandboxMode != string(SandboxDangerFullAccess) {
+		t.Fatalf("expected Full Access preset, got pol=%s sb=%s", st.ApprovalPolicy, st.SandboxMode)
+	}
+
+	// /review inline uncommitted & interactive picker.
+	h.sendRequest("cmd-review-inline", map[string]any{"method": "command", "tool": "review", "args": "uncommitted"})
+	if !strings.Contains(h.lastUserMessage(), "staged, unstaged, and untracked") {
+		t.Fatalf("unexpected /review uncommitted prompt: %q", h.lastUserMessage())
+	}
+	h.mu.Lock()
+	h.selectQueue = []any{"Custom review instructions"}
+	h.inputQueue = []any{"Check race conditions"}
+	h.mu.Unlock()
+	h.sendRequest("cmd-review-pick", map[string]any{"method": "command", "tool": "review", "args": ""})
+	if h.lastUserMessage() != "Check race conditions" {
+		t.Fatalf("expected custom review prompt, got %q", h.lastUserMessage())
+	}
+
+	// /mcp lists configured servers.
+	h.sendRequest("cmd-mcp", map[string]any{"method": "command", "tool": "mcp", "args": ""})
+	if out := h.lastOutput(); !strings.Contains(out, "docs [stdio, enabled]") || !strings.Contains(out, "remote [http, disabled]") {
+		t.Fatalf("unexpected /mcp output: %q", out)
+	}
+
+	// /skills lists skills from host.
+	h.sendRequest("cmd-skills", map[string]any{"method": "command", "tool": "skills", "args": ""})
+	if out := h.lastOutput(); !strings.Contains(out, "demo-skill") {
+		t.Fatalf("unexpected /skills output: %q", out)
+	}
+
+	// exec_command + write_stdin + /ps + /stop.
+	if runtime.GOOS != "windows" {
+		execRes := h.sendRequest("tool-exec", map[string]any{
+			"method":       "tool_call",
+			"tool":         "exec_command",
+			"tool_call_id": "tc-exec-1",
+			"args": map[string]any{
+				"cmd":           "while IFS= read -r line; do echo \"GOT:$line\"; done",
+				"yield_time_ms": 100,
+			},
+		})
+		details, _ := execRes["details"].(map[string]any)
+		sidFloat, _ := details["session_id"].(float64)
+		sid := int(sidFloat)
+		if sid <= 0 {
+			t.Fatalf("expected running session_id from exec_command, got %+v", execRes)
+		}
+
+		// /ps should list the active session.
+		h.sendRequest("cmd-ps", map[string]any{"method": "command", "tool": "ps", "args": ""})
+		if out := h.lastOutput(); !strings.Contains(out, "#1") {
+			t.Fatalf("expected /ps to list session #1, got %q", out)
+		}
+
+		// write_stdin sends input and receives echoed output.
+		stdinRes := h.sendRequest("tool-stdin", map[string]any{
+			"method":       "tool_call",
+			"tool":         "write_stdin",
+			"tool_call_id": "tc-stdin-1",
+			"args": map[string]any{
+				"session_id":    sid,
+				"chars":         "ping-codex\n",
+				"yield_time_ms": 200,
+			},
+		})
+		content, _ := stdinRes["content"].(string)
+		if !strings.Contains(content, "GOT:ping-codex") {
+			t.Fatalf("expected echoed output from write_stdin, got %q", content)
+		}
+
+		// /stop terminates the running session.
+		h.sendRequest("cmd-stop", map[string]any{"method": "command", "tool": "stop", "args": "all"})
+		if out := h.lastOutput(); !strings.Contains(out, "Stopped 1") {
+			t.Fatalf("unexpected /stop output: %q", out)
+		}
+	}
+
+	// Upstream request_user_input questions[] schema.
+	h.mu.Lock()
+	h.selectQueue = []any{"PostgreSQL — Relational database"}
+	h.inputQueue = []any{"custom-db"}
+	h.mu.Unlock()
+	ruiRes := h.sendRequest("tool-rui", map[string]any{
+		"method":       "tool_call",
+		"tool":         "request_user_input",
+		"tool_call_id": "tc-rui-1",
+		"args": map[string]any{
+			"questions": []map[string]any{
+				{
+					"id":       "db",
+					"header":   "Database",
+					"question": "Choose database",
+					"options": []map[string]any{
+						{"label": "PostgreSQL", "description": "Relational database"},
+						{"label": "SQLite", "description": "Embedded database"},
+					},
+				},
+				{
+					"id":       "name",
+					"header":   "Name",
+					"question": "Database name?",
+				},
+			},
+		},
+	})
+	ruiContent, _ := ruiRes["content"].(string)
+	var ruiOut struct {
+		Answers map[string]struct {
+			Answers []string `json:"answers"`
+		} `json:"answers"`
+	}
+	if err := json.Unmarshal([]byte(ruiContent), &ruiOut); err != nil {
+		t.Fatalf("unmarshal request_user_input output %q: %v", ruiContent, err)
+	}
+	if len(ruiOut.Answers["db"].Answers) != 1 || ruiOut.Answers["db"].Answers[0] != "PostgreSQL" {
+		t.Fatalf("unexpected db answer: %+v", ruiOut.Answers["db"])
+	}
+	if len(ruiOut.Answers["name"].Answers) != 1 || ruiOut.Answers["name"].Answers[0] != "custom-db" {
+		t.Fatalf("unexpected name answer: %+v", ruiOut.Answers["name"])
+	}
+}
+
+func TestAgentsDiscoveryFirstMatchAndBudget(t *testing.T) {
+	codexHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(codexHome, "AGENTS.override.md"), []byte("global override"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "AGENTS.md"), []byte("global base"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Parent outside git root must NOT be included.
+	outer := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outer, "AGENTS.md"), []byte("outer should not load"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := filepath.Join(outer, "repo")
+	subDir := filepath.Join(repoRoot, "pkg", "sub")
+	if err := os.MkdirAll(filepath.Join(repoRoot, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoRoot, "AGENTS.md"), []byte("root agents"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "CUSTOM.md"), []byte("fallback sub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	files := DiscoverAgentsFilesWithOptions(subDir, codexHome, []string{".git"}, true, []string{"CUSTOM.md"})
+	if len(files) != 3 {
+		t.Fatalf("expected 3 files (global override, repo root, sub fallback), got %v", files)
+	}
+	if filepath.Base(files[0]) != "AGENTS.override.md" || filepath.Base(files[1]) != "AGENTS.md" || filepath.Base(files[2]) != "CUSTOM.md" {
+		t.Fatalf("unexpected discovery order/files: %v", files)
+	}
+
+	// Enforce project_doc_max_bytes budget.
+	text, warns := LoadAgentsInstructions(files, 20)
+	if !strings.Contains(text, "global override") {
+		t.Fatalf("expected global override in loaded text, got %q", text)
+	}
+	if len(warns) == 0 {
+		t.Fatalf("expected budget truncation warning")
+	}
+
+	// Without any project root marker, only cwd is checked (no parent traversal).
+	noGitSub := filepath.Join(outer, "untracked", "deep")
+	if err := os.MkdirAll(noGitSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noGitFiles := DiscoverAgentsFilesWithOptions(noGitSub, "", []string{".git"}, true, nil)
+	if len(noGitFiles) != 0 {
+		t.Fatalf("expected no parent AGENTS.md when no root marker exists, got %v", noGitFiles)
+	}
+}
+
+func TestPolicySecurityAuditFixes(t *testing.T) {
+	// Metacharacters, pipes, chaining, wrappers, find -fprint, git branch -D must NOT be read-only.
+	nonReadOnly := []string{
+		"cat a && rm b",
+		"echo x | tee f",
+		"ls; touch evil",
+		"echo $(rm -rf /tmp/x)",
+		"env rm -f a",
+		"find . -fprint out.txt",
+		"git branch -D main",
+	}
+	for _, cmd := range nonReadOnly {
+		if IsReadOnlyCommand(cmd) {
+			t.Fatalf("expected %q NOT to be read-only", cmd)
+		}
+	}
+
+	// Anchored dangerous patterns: grep reboot docs/ should NOT be flagged dangerous.
+	if ok, reason := IsDangerousCommand("grep reboot docs/"); ok {
+		t.Fatalf("false positive dangerous command for grep reboot docs/: %s", reason)
+	}
+	if ok, _ := IsDangerousCommand("sudo reboot"); !ok {
+		t.Fatalf("expected sudo reboot to be flagged dangerous")
+	}
 }
 
 func fileSHA256(t *testing.T, path string) string {

@@ -358,9 +358,18 @@ func resolveContainedPath(absRoot, rawPath string, allowOutside bool) (string, e
 	if strings.TrimSpace(rawPath) == "" {
 		return "", errors.New("empty file path")
 	}
+	if a, err := filepath.Abs(absRoot); err == nil {
+		absRoot = a
+	}
+	if resolvedRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
+		absRoot = resolvedRoot
+	}
 	var candidate string
 	if filepath.IsAbs(rawPath) {
 		candidate = filepath.Clean(rawPath)
+		if resolvedCand, err := filepath.EvalSymlinks(candidate); err == nil {
+			candidate = resolvedCand
+		}
 	} else {
 		candidate = filepath.Clean(filepath.Join(absRoot, rawPath))
 	}

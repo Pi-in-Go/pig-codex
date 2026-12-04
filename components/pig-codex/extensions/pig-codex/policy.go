@@ -32,7 +32,7 @@ var dangerousPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bdd\s+.*\bof=/dev/`),
 	regexp.MustCompile(`(?i)\b(curl|wget)\b[^|]*\|\s*(sh|bash|zsh|dash)\b`),
 	regexp.MustCompile(`(?i):\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:`),
-	regexp.MustCompile(`(?i)\b(shutdown|reboot|halt|poweroff)\b`),
+	regexp.MustCompile(`(?i)(?:^|&&|\|\||;|\|)\s*(?:sudo\s+)?(shutdown|reboot|halt|poweroff)\b`),
 	regexp.MustCompile(`(?i)\bchmod\s+-R\s+777\s+/`),
 	regexp.MustCompile(`(?i)\bchown\s+-R\b.*\s+/`),
 	regexp.MustCompile(`(?i)\bgit\s+push\b.*(--force|-f)\b`),
@@ -61,8 +61,8 @@ func IsReadOnlyCommand(cmd string) bool {
 	if trimmed == "" {
 		return true
 	}
-	// Output redirections or command chaining with mutating operators are not read-only.
-	if strings.ContainsAny(trimmed, ">") {
+	// Reject shell metacharacters, chaining, pipes, command substitution, and redirections.
+	if strings.ContainsAny(trimmed, ">|;&`\n\r") || strings.Contains(trimmed, "$(") {
 		return false
 	}
 	fields := strings.Fields(trimmed)
@@ -71,21 +71,48 @@ func IsReadOnlyCommand(cmd string) bool {
 	}
 	head := fields[0]
 	switch head {
-	case "ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "which", "echo", "printf", "env", "printenv", "date", "uname", "id", "whoami", "rg", "grep", "find", "fd", "tree":
-		if head == "find" && (strings.Contains(trimmed, "-delete") || strings.Contains(trimmed, "-exec")) {
-			return false
+	case "ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "which", "echo", "printf", "printenv", "date", "uname", "id", "whoami", "rg", "grep", "find", "fd", "tree":
+		if head == "find" {
+			for _, f := range fields[1:] {
+				switch f {
+				case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls":
+					return false
+				}
+			}
 		}
 		return true
 	case "git":
 		if len(fields) < 2 {
 			return true
 		}
-		sub := fields[1]
-		if sub == "--no-optional-locks" && len(fields) >= 3 {
-			sub = fields[2]
+		idx := 1
+		for idx < len(fields) && strings.HasPrefix(fields[idx], "-") {
+			if fields[idx] == "-C" || fields[idx] == "--git-dir" || fields[idx] == "--work-tree" || fields[idx] == "-c" {
+				idx += 2
+				continue
+			}
+			idx++
 		}
+		if idx >= len(fields) {
+			return true
+		}
+		sub := fields[idx]
+		subArgs := fields[idx+1:]
 		switch sub {
-		case "status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "blame", "grep":
+		case "status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "grep":
+			return true
+		case "branch":
+			// Only allow read-only branch listing flags; reject mutations like -d/-D/-m/-M/-c/-C/--delete/--move/--copy.
+			for _, a := range subArgs {
+				switch a {
+				case "-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--copy", "--set-upstream-to", "--unset-upstream", "-u", "-f", "--force":
+					return false
+				}
+				if !strings.HasPrefix(a, "-") {
+					// Positional argument creates a branch.
+					return false
+				}
+			}
 			return true
 		}
 	}
@@ -135,9 +162,7 @@ func EvaluateShellCommand(policy ApprovalPolicy, sandbox SandboxMode, cmd string
 	switch policy {
 	case ApprovalNever:
 		return PolicyVerdict{Decision: DecisionAllow, Mutating: mutating}
-	case ApprovalOnFailure:
-		return PolicyVerdict{Decision: DecisionAllow, Mutating: mutating}
-	case ApprovalOnRequest:
+	case ApprovalOnFailure, ApprovalOnRequest:
 		if readOnly {
 			return PolicyVerdict{Decision: DecisionAllow, Mutating: false}
 		}
@@ -146,7 +171,7 @@ func EvaluateShellCommand(policy ApprovalPolicy, sandbox SandboxMode, cmd string
 		}
 		return PolicyVerdict{
 			Decision: DecisionPrompt,
-			Reason:   "mutating command requires approval under 'on-request'",
+			Reason:   fmt.Sprintf("mutating command requires approval under '%s'", policy),
 			Mutating: true,
 		}
 	case ApprovalUntrusted:
@@ -166,12 +191,24 @@ func EvaluateShellCommand(policy ApprovalPolicy, sandbox SandboxMode, cmd string
 // EvaluateToolCall evaluates any PiG/Codex tool call against policy + sandbox.
 func EvaluateToolCall(policy ApprovalPolicy, sandbox SandboxMode, toolName string, input map[string]any) PolicyVerdict {
 	switch toolName {
-	case "shell_command", "bash", "exec":
+	case "shell_command", "exec_command", "bash", "exec":
 		cmd := stringParam(input, "command")
 		if cmd == "" {
 			cmd = stringParam(input, "cmd")
 		}
 		return EvaluateShellCommand(policy, sandbox, cmd)
+
+	case "write_stdin":
+		if chars := stringParam(input, "chars"); chars != "" {
+			if sandbox == SandboxReadOnly {
+				return PolicyVerdict{
+					Decision: DecisionDeny,
+					Reason:   "sandbox mode 'read-only' forbids sending stdin input to exec sessions",
+					Mutating: true,
+				}
+			}
+		}
+		return PolicyVerdict{Decision: DecisionAllow, Mutating: false}
 
 	case "apply_patch", "edit", "write":
 		if sandbox == SandboxReadOnly {
@@ -206,7 +243,7 @@ func EvaluateToolCall(policy ApprovalPolicy, sandbox SandboxMode, toolName strin
 
 // enforcePolicyOnContext applies a PolicyVerdict during EventToolCall or tool execution.
 // Returns (blocked, reason).
-func enforcePolicyOnContext(ctx sdk.Context, toolName string, verdict PolicyVerdict) (bool, string) {
+func enforcePolicyOnContext(ctx sdk.Context, toolName string, verdict PolicyVerdict, detail string) (bool, string) {
 	switch verdict.Decision {
 	case DecisionAllow:
 		return false, ""
@@ -216,9 +253,16 @@ func enforcePolicyOnContext(ctx sdk.Context, toolName string, verdict PolicyVerd
 		if !ctx.HasUI() {
 			return true, fmt.Sprintf("approval required for %s (%s), but no interactive UI is available", toolName, verdict.Reason)
 		}
+		body := verdict.Reason
+		if trimmed := strings.TrimSpace(detail); trimmed != "" {
+			if len(trimmed) > 300 {
+				trimmed = trimmed[:300] + "..."
+			}
+			body = fmt.Sprintf("%s\n\n%s", trimmed, verdict.Reason)
+		}
 		confirmed, err := ctx.Confirm(
 			fmt.Sprintf("Approve %s?", toolName),
-			verdict.Reason,
+			body,
 		)
 		if err != nil {
 			return true, fmt.Sprintf("approval dialog failed: %v", err)
@@ -230,6 +274,51 @@ func enforcePolicyOnContext(ctx sdk.Context, toolName string, verdict PolicyVerd
 	default:
 		return false, ""
 	}
+}
+
+func summarizeToolCallDetail(toolName string, input map[string]any) string {
+	switch toolName {
+	case "shell_command", "exec_command", "bash", "exec":
+		cmd := stringParam(input, "command")
+		if cmd == "" {
+			cmd = stringParam(input, "cmd")
+		}
+		if cmd != "" {
+			return "Command: " + cmd
+		}
+	case "apply_patch":
+		patchText := stringParam(input, "input")
+		if patchText == "" {
+			patchText = stringParam(input, "patch")
+		}
+		if hunks, err := ParsePatch(patchText); err == nil && len(hunks) > 0 {
+			parts := make([]string, 0, len(hunks))
+			for _, h := range hunks {
+				switch h.Kind {
+				case HunkAdd:
+					parts = append(parts, "A "+h.Path)
+				case HunkDelete:
+					parts = append(parts, "D "+h.Path)
+				case HunkUpdate:
+					if h.MovePath != "" {
+						parts = append(parts, "R "+h.Path+" -> "+h.MovePath)
+					} else {
+						parts = append(parts, "M "+h.Path)
+					}
+				}
+			}
+			return "Patch: " + strings.Join(parts, ", ")
+		}
+	case "write_stdin":
+		if chars := stringParam(input, "chars"); chars != "" {
+			return fmt.Sprintf("Stdin: %q", chars)
+		}
+	default:
+		if p := stringParam(input, "path"); p != "" {
+			return "Path: " + p
+		}
+	}
+	return ""
 }
 
 func stringParam(m map[string]any, key string) string {

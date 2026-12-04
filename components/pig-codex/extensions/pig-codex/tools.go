@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -162,8 +163,8 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 			}
 			pol, sb, root := s.policyAndRoot(ctx)
 			verdict := EvaluateShellCommand(pol, sb, command)
-			if blocked, reason := enforcePolicyOnContext(ctx, "shell_command", verdict); blocked {
-				return sdk.ToolResult{Content: "blocked: " + reason, IsError: true}, nil
+			if verdict.Decision == DecisionDeny {
+				return sdk.ToolResult{Content: "blocked: " + verdict.Reason, IsError: true}, nil
 			}
 
 			workdir := root
@@ -200,6 +201,11 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 			}
 			if text == "" {
 				text = fmt.Sprintf("(exit code %d)", res.ExitCode)
+			} else if res.ExitCode != 0 && !res.TimedOut {
+				if !strings.HasSuffix(text, "\n") {
+					text += "\n"
+				}
+				text += fmt.Sprintf("(exit code %d)", res.ExitCode)
 			}
 			return sdk.ToolResult{
 				Content: text,
@@ -233,8 +239,8 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 			}
 			pol, sb, root := s.policyAndRoot(ctx)
 			verdict := EvaluateToolCall(pol, sb, "apply_patch", params)
-			if blocked, reason := enforcePolicyOnContext(ctx, "apply_patch", verdict); blocked {
-				return sdk.ToolResult{Content: "blocked: " + reason, IsError: true}, nil
+			if verdict.Decision == DecisionDeny {
+				return sdk.ToolResult{Content: "blocked: " + verdict.Reason, IsError: true}, nil
 			}
 
 			res, err := ApplyPatch(root, sb, patchText)
@@ -244,7 +250,13 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 			s.triggerGitProbe(ctx)
 			return sdk.ToolResult{
 				Content: res.Summary(),
-				Details: res,
+				Details: map[string]any{
+					"added":   res.Added,
+					"updated": res.Updated,
+					"moved":   res.Moved,
+					"deleted": res.Deleted,
+					"patch":   patchText,
+				},
 			}, nil
 		},
 	)
@@ -308,6 +320,11 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 					"type":        "string",
 					"description": "Path to an image file inside the workspace.",
 				},
+				"detail": map[string]any{
+					"type":        "string",
+					"enum":        []string{"high", "original"},
+					"description": "Optional image detail level ('high' or 'original').",
+				},
 			},
 			"required": []string{"path"},
 		},
@@ -315,6 +332,10 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 			rawPath := strings.TrimSpace(stringParam(params, "path"))
 			if rawPath == "" {
 				return sdk.ToolResult{Content: "error: path is required", IsError: true}, nil
+			}
+			detail := strings.ToLower(strings.TrimSpace(stringParam(params, "detail")))
+			if detail != "" && detail != "high" && detail != "original" {
+				return sdk.ToolResult{Content: fmt.Sprintf("error: invalid detail %q (must be 'high' or 'original')", detail), IsError: true}, nil
 			}
 			_, sb, root := s.policyAndRoot(ctx)
 			target, err := resolveContainedPath(root, rawPath, sb == SandboxDangerFullAccess)
@@ -351,7 +372,21 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 			if w > 0 && h > 0 {
 				summary += fmt.Sprintf(", %dx%d", w, h)
 			}
+			if detail != "" {
+				summary += fmt.Sprintf(", detail=%s", detail)
+			}
 			summary += ")"
+
+			details := map[string]any{
+				"path":     rawPath,
+				"mimeType": mimeType,
+				"bytes":    len(data),
+				"width":    w,
+				"height":   h,
+			}
+			if detail != "" {
+				details["detail"] = detail
+			}
 
 			return sdk.ToolResult{
 				Content: summary,
@@ -361,13 +396,7 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 						MimeType: mimeType,
 					},
 				},
-				Details: map[string]any{
-					"path":     rawPath,
-					"mimeType": mimeType,
-					"bytes":    len(data),
-					"width":    w,
-					"height":   h,
-				},
+				Details: details,
 			}, nil
 		},
 	)
@@ -375,33 +404,64 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 	// 5. request_user_input
 	ext.Tool(
 		"request_user_input",
-		"Prompt the user interactively in the TUI using either a choice selector or free-text input.",
+		"Prompt the user interactively in the TUI with structured questions (each with optional choices) or a single question.",
 		sdk.Schema{
 			"type": "object",
 			"properties": map[string]any{
+				"questions": map[string]any{
+					"type":        "array",
+					"description": "Structured list of questions to ask the user.",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"id":       map[string]any{"type": "string", "description": "Stable identifier for this question."},
+							"header":   map[string]any{"type": "string", "description": "Short header label for the question."},
+							"question": map[string]any{"type": "string", "description": "Question prompt text."},
+							"options": map[string]any{
+								"type":        "array",
+								"description": "Optional selectable choices.",
+								"items": map[string]any{
+									"type": "object",
+									"properties": map[string]any{
+										"label":       map[string]any{"type": "string"},
+										"description": map[string]any{"type": "string"},
+									},
+									"required": []string{"label"},
+								},
+							},
+						},
+						"required": []string{"id", "question"},
+					},
+				},
 				"question": map[string]any{
 					"type":        "string",
-					"description": "Question or prompt title to display to the user.",
+					"description": "Fallback single question prompt title.",
 				},
 				"options": map[string]any{
 					"type":        "array",
 					"items":       map[string]any{"type": "string"},
-					"description": "Optional list of selectable choices. If omitted, prompts for free-text input.",
+					"description": "Fallback selectable choices for single question mode.",
 				},
 				"placeholder": map[string]any{
 					"type":        "string",
 					"description": "Optional placeholder text for free-text input.",
 				},
 			},
-			"required": []string{"question"},
 		},
 		func(ctx sdk.Context, params map[string]any) (any, error) {
-			question := strings.TrimSpace(stringParam(params, "question"))
-			if question == "" {
-				return sdk.ToolResult{Content: "error: question is required", IsError: true}, nil
-			}
 			if !ctx.HasUI() {
 				return sdk.ToolResult{Content: "error: interactive UI is unavailable in this mode", IsError: true}, nil
+			}
+
+			// Upstream Codex structured schema: questions: [{id, header, question, options: [{label, description}]}]
+			if rawQuestions, hasQuestions := params["questions"]; hasQuestions && rawQuestions != nil {
+				return handleStructuredUserInput(ctx, rawQuestions)
+			}
+
+			// Fallback flat schema: {question, options, placeholder}
+			question := strings.TrimSpace(stringParam(params, "question"))
+			if question == "" {
+				return sdk.ToolResult{Content: "error: questions or question is required", IsError: true}, nil
 			}
 
 			options := stringSliceParam(params["options"])
@@ -435,6 +495,273 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 			}, nil
 		},
 	)
+
+	// 6. exec_command
+	ext.Tool(
+		"exec_command",
+		"Run a shell command in a managed session, returning output immediately or a session_id to continue via write_stdin.",
+		sdk.Schema{
+			"type": "object",
+			"properties": map[string]any{
+				"cmd": map[string]any{
+					"type":        "string",
+					"description": "Shell command to execute.",
+				},
+				"workdir": map[string]any{
+					"type":        "string",
+					"description": "Optional working directory relative to workspace root.",
+				},
+				"yield_time_ms": map[string]any{
+					"type":        "integer",
+					"description": "How long in milliseconds to wait for output before yielding (default 10000, max 60000).",
+				},
+				"max_output_tokens": map[string]any{
+					"type":        "integer",
+					"description": "Optional approximate output token cap for this call.",
+				},
+			},
+			"required": []string{"cmd"},
+		},
+		func(ctx sdk.Context, params map[string]any) (any, error) {
+			cmdStr := stringParam(params, "cmd")
+			if strings.TrimSpace(cmdStr) == "" {
+				cmdStr = stringParam(params, "command")
+			}
+			if strings.TrimSpace(cmdStr) == "" {
+				return sdk.ToolResult{Content: "error: cmd is required", IsError: true}, nil
+			}
+
+			pol, sb, root := s.policyAndRoot(ctx)
+			verdict := EvaluateShellCommand(pol, sb, cmdStr)
+			if verdict.Decision == DecisionDeny {
+				return sdk.ToolResult{Content: "blocked: " + verdict.Reason, IsError: true}, nil
+			}
+
+			workdir := root
+			if sub := strings.TrimSpace(stringParam(params, "workdir")); sub != "" {
+				resolved, err := resolveContainedPath(root, sub, sb == SandboxDangerFullAccess)
+				if err != nil {
+					return sdk.ToolResult{Content: "error: " + err.Error(), IsError: true}, nil
+				}
+				workdir = resolved
+			}
+
+			yieldMs, _ := intParam(params, "yield_time_ms")
+			maxTokens, _ := intParam(params, "max_output_tokens")
+
+			runCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				select {
+				case <-ctx.Done():
+					cancel()
+				case <-runCtx.Done():
+				}
+			}()
+
+			res, err := s.execMgr.start(runCtx, workdir, cmdStr, yieldMs, maxTokens)
+			if err != nil {
+				return sdk.ToolResult{Content: "error running exec_command: " + err.Error(), IsError: true}, nil
+			}
+			return formatExecToolResult(res), nil
+		},
+	)
+
+	// 7. write_stdin
+	ext.Tool(
+		"write_stdin",
+		"Write characters to a running exec_command session's stdin (or poll with empty chars) and return newly available output.",
+		sdk.Schema{
+			"type": "object",
+			"properties": map[string]any{
+				"session_id": map[string]any{
+					"type":        "integer",
+					"description": "Session ID returned by exec_command.",
+				},
+				"chars": map[string]any{
+					"type":        "string",
+					"description": "Characters to write to stdin (empty string polls for output).",
+				},
+				"yield_time_ms": map[string]any{
+					"type":        "integer",
+					"description": "How long in milliseconds to wait for output before yielding (default 10000, max 60000).",
+				},
+				"max_output_tokens": map[string]any{
+					"type":        "integer",
+					"description": "Optional approximate output token cap for this call.",
+				},
+			},
+			"required": []string{"session_id"},
+		},
+		func(ctx sdk.Context, params map[string]any) (any, error) {
+			sessionID, ok := intParam(params, "session_id")
+			if !ok || sessionID <= 0 {
+				return sdk.ToolResult{Content: "error: valid session_id is required", IsError: true}, nil
+			}
+			chars := stringParam(params, "chars")
+
+			pol, sb, _ := s.policyAndRoot(ctx)
+			verdict := EvaluateToolCall(pol, sb, "write_stdin", params)
+			if verdict.Decision == DecisionDeny {
+				return sdk.ToolResult{Content: "blocked: " + verdict.Reason, IsError: true}, nil
+			}
+
+			yieldMs, _ := intParam(params, "yield_time_ms")
+			maxTokens, _ := intParam(params, "max_output_tokens")
+
+			runCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				select {
+				case <-ctx.Done():
+					cancel()
+				case <-runCtx.Done():
+				}
+			}()
+
+			res, err := s.execMgr.writeStdin(runCtx, sessionID, chars, yieldMs, maxTokens)
+			if err != nil {
+				return sdk.ToolResult{Content: "error in write_stdin: " + err.Error(), IsError: true}, nil
+			}
+			return formatExecToolResult(res), nil
+		},
+	)
+}
+
+func formatExecToolResult(res ExecOutputResult) sdk.ToolResult {
+	var b strings.Builder
+	if res.Running {
+		fmt.Fprintf(&b, "Process running with session ID %d\n", res.SessionID)
+	} else {
+		fmt.Fprintf(&b, "Process exited with code %d\n", res.ExitCode)
+	}
+	if res.Output != "" {
+		b.WriteString("Output:\n")
+		b.WriteString(res.Output)
+	}
+	if res.Truncated {
+		if !strings.HasSuffix(b.String(), "\n") {
+			b.WriteByte('\n')
+		}
+		b.WriteString("[output truncated]")
+	}
+	return sdk.ToolResult{
+		Content: strings.TrimRight(b.String(), "\n"),
+		Details: res,
+		IsError: !res.Running && res.ExitCode != 0,
+	}
+}
+
+type userInputOption struct {
+	Label       string
+	Description string
+}
+
+type userInputQuestion struct {
+	ID       string
+	Header   string
+	Question string
+	Options  []userInputOption
+}
+
+func handleStructuredUserInput(ctx sdk.Context, raw any) (sdk.ToolResult, error) {
+	items, ok := raw.([]any)
+	if !ok || len(items) == 0 {
+		return sdk.ToolResult{Content: "error: questions must be a non-empty array", IsError: true}, nil
+	}
+
+	questions := make([]userInputQuestion, 0, len(items))
+	for i, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return sdk.ToolResult{Content: fmt.Sprintf("error: questions[%d] must be an object", i), IsError: true}, nil
+		}
+		id := strings.TrimSpace(stringParam(m, "id"))
+		qText := strings.TrimSpace(stringParam(m, "question"))
+		if id == "" {
+			id = fmt.Sprintf("q%d", i+1)
+		}
+		if qText == "" {
+			return sdk.ToolResult{Content: fmt.Sprintf("error: questions[%d].question is required", i), IsError: true}, nil
+		}
+		q := userInputQuestion{
+			ID:       id,
+			Header:   strings.TrimSpace(stringParam(m, "header")),
+			Question: qText,
+		}
+		if rawOpts, ok := m["options"].([]any); ok {
+			for _, ro := range rawOpts {
+				switch opt := ro.(type) {
+				case string:
+					if lbl := strings.TrimSpace(opt); lbl != "" {
+						q.Options = append(q.Options, userInputOption{Label: lbl})
+					}
+				case map[string]any:
+					lbl := strings.TrimSpace(stringParam(opt, "label"))
+					if lbl != "" {
+						q.Options = append(q.Options, userInputOption{
+							Label:       lbl,
+							Description: strings.TrimSpace(stringParam(opt, "description")),
+						})
+					}
+				}
+			}
+		}
+		questions = append(questions, q)
+	}
+
+	answers := make(map[string]map[string][]string, len(questions))
+	for _, q := range questions {
+		title := q.Question
+		if q.Header != "" {
+			title = fmt.Sprintf("[%s] %s", q.Header, q.Question)
+		}
+		if len(q.Options) > 0 {
+			labels := make([]string, len(q.Options))
+			displayToLabel := make(map[string]string, len(q.Options))
+			for i, opt := range q.Options {
+				display := opt.Label
+				if opt.Description != "" {
+					display = fmt.Sprintf("%s — %s", opt.Label, opt.Description)
+				}
+				labels[i] = display
+				displayToLabel[display] = opt.Label
+			}
+			val, ok, err := ctx.Select(title, labels)
+			if err != nil {
+				return sdk.ToolResult{Content: fmt.Sprintf("error: select failed for %s: %v", q.ID, err), IsError: true}, nil
+			}
+			if !ok {
+				answers[q.ID] = map[string][]string{"answers": {}}
+				continue
+			}
+			chosen := fmt.Sprint(val)
+			if orig, exists := displayToLabel[chosen]; exists {
+				chosen = orig
+			}
+			answers[q.ID] = map[string][]string{"answers": {chosen}}
+		} else {
+			val, ok, err := ctx.Input(title, "")
+			if err != nil {
+				return sdk.ToolResult{Content: fmt.Sprintf("error: input failed for %s: %v", q.ID, err), IsError: true}, nil
+			}
+			if !ok {
+				answers[q.ID] = map[string][]string{"answers": {}}
+				continue
+			}
+			answers[q.ID] = map[string][]string{"answers": {fmt.Sprint(val)}}
+		}
+	}
+
+	payload := map[string]any{"answers": answers}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return sdk.ToolResult{Content: fmt.Sprintf("error encoding answers: %v", err), IsError: true}, nil
+	}
+	return sdk.ToolResult{
+		Content: string(encoded),
+		Details: payload,
+	}, nil
 }
 
 func parsePlanSteps(raw any) ([]PlanStep, error) {

@@ -16,3 +16,22 @@ extensions:
 slots:
   frontend:
     member: ./frontend
+
+settings:
+  quietStartup: true
+
+strip:
+  commands:
+    - /bug
+    - /changelog
+    - /clone
+    - /debug
+    - /hotkeys
+    - /import
+    - /reload
+    - /scoped-models
+    - /session
+    - /share
+    - /thinking
+    - /tree
+    - /trust

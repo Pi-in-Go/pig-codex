@@ -35,9 +35,13 @@ const (
 type ReasoningEffort string
 
 const (
-	EffortLow    ReasoningEffort = "low"
-	EffortMedium ReasoningEffort = "medium"
-	EffortHigh   ReasoningEffort = "high"
+	EffortNone    ReasoningEffort = "none"
+	EffortMinimal ReasoningEffort = "minimal"
+	EffortLow     ReasoningEffort = "low"
+	EffortMedium  ReasoningEffort = "medium"
+	EffortHigh    ReasoningEffort = "high"
+	EffortXHigh   ReasoningEffort = "xhigh"
+	EffortMax     ReasoningEffort = "max"
 )
 
 // MCPServerConfig represents a `[mcp_servers.<name>]` table from Codex config.
@@ -68,21 +72,29 @@ type ConfigLayer struct {
 	Warning   string         `json:"warning,omitempty"`
 }
 
+// DefaultProjectDocMaxBytes is the default combined byte budget for AGENTS.md files.
+const DefaultProjectDocMaxBytes = 32768
+
 // CodexConfig holds the merged configuration across Codex drop-in and Pig-owned layers.
 type CodexConfig struct {
-	Model          string                     `json:"model"`
-	Effort         ReasoningEffort            `json:"effort"`
-	ApprovalPolicy ApprovalPolicy             `json:"approval_policy"`
-	SandboxMode    SandboxMode                `json:"sandbox_mode"`
-	Profile        string                     `json:"profile"`
-	Statusline     []string                   `json:"statusline"`
-	CodexHome      string                     `json:"codex_home"`
-	PigConfigPath  string                     `json:"pig_config_path"`
-	Profiles       map[string]ProfileConfig   `json:"profiles,omitempty"`
-	MCPServers     map[string]MCPServerConfig `json:"mcp_servers,omitempty"`
-	AgentsFiles    []string                   `json:"agents_files,omitempty"`
-	Layers         []ConfigLayer              `json:"layers,omitempty"`
-	Warnings       []string                   `json:"warnings,omitempty"`
+	Model                       string                     `json:"model"`
+	Effort                      ReasoningEffort            `json:"effort"`
+	ApprovalPolicy              ApprovalPolicy             `json:"approval_policy"`
+	SandboxMode                 SandboxMode                `json:"sandbox_mode"`
+	Profile                     string                     `json:"profile"`
+	Statusline                  []string                   `json:"statusline"`
+	CodexHome                   string                     `json:"codex_home"`
+	PigConfigPath               string                     `json:"pig_config_path"`
+	ProjectDocMaxBytes          int                        `json:"project_doc_max_bytes"`
+	ProjectDocFallbackFilenames []string                   `json:"project_doc_fallback_filenames,omitempty"`
+	ProjectRootMarkers          []string                   `json:"project_root_markers,omitempty"`
+	ProjectRootMarkersSet       bool                       `json:"-"`
+	Instructions                string                     `json:"instructions,omitempty"`
+	Profiles                    map[string]ProfileConfig   `json:"profiles,omitempty"`
+	MCPServers                  map[string]MCPServerConfig `json:"mcp_servers,omitempty"`
+	AgentsFiles                 []string                   `json:"agents_files,omitempty"`
+	Layers                      []ConfigLayer              `json:"layers,omitempty"`
+	Warnings                    []string                   `json:"warnings,omitempty"`
 }
 
 // PigConfigFile is the Pig-owned persistent override file (never ~/.codex/config.toml).
@@ -97,19 +109,26 @@ type PigConfigFile struct {
 
 // DefaultStatusline returns the default Codex TUI statusline item list.
 func DefaultStatusline() []string {
-	return []string{"model", "effort", "permissions", "git", "cwd"}
+	return []string{"model-with-reasoning", "current-dir"}
+}
+
+// DefaultProjectRootMarkers returns the default root markers for AGENTS.md traversal.
+func DefaultProjectRootMarkers() []string {
+	return []string{".git"}
 }
 
 // DefaultConfig returns Codex defaults before applying any config files.
 func DefaultConfig() CodexConfig {
 	return CodexConfig{
-		Model:          "gpt-5-codex",
-		Effort:         EffortMedium,
-		ApprovalPolicy: ApprovalOnRequest,
-		SandboxMode:    SandboxWorkspaceWrite,
-		Statusline:     DefaultStatusline(),
-		Profiles:       map[string]ProfileConfig{},
-		MCPServers:     map[string]MCPServerConfig{},
+		Model:              "gpt-5-codex",
+		Effort:             EffortMedium,
+		ApprovalPolicy:     ApprovalOnRequest,
+		SandboxMode:        SandboxWorkspaceWrite,
+		Statusline:         DefaultStatusline(),
+		ProjectDocMaxBytes: DefaultProjectDocMaxBytes,
+		ProjectRootMarkers: DefaultProjectRootMarkers(),
+		Profiles:           map[string]ProfileConfig{},
+		MCPServers:         map[string]MCPServerConfig{},
 	}
 }
 
@@ -188,32 +207,56 @@ func LoadConfig(cwd, homeDir string) CodexConfig {
 	}
 
 	applyEnvOverrides(&cfg)
-	cfg.AgentsFiles = DiscoverAgentsFiles(cwd, codexHome)
+	cfg.AgentsFiles = DiscoverAgentsFilesWithOptions(cwd, codexHome, cfg.ProjectRootMarkers, cfg.ProjectRootMarkersSet, cfg.ProjectDocFallbackFilenames)
 	return cfg
 }
 
 // DiscoverAgentsFiles finds AGENTS.override.md / AGENTS.md from codexHome and
-// walking from git root (or cwd ancestors) down to cwd.
+// walking from the nearest project root marker (default ".git") down to cwd.
+// If no project root marker is found, only cwd is checked.
 func DiscoverAgentsFiles(cwd, codexHome string) []string {
+	return DiscoverAgentsFilesWithOptions(cwd, codexHome, DefaultProjectRootMarkers(), false, nil)
+}
+
+// DiscoverAgentsFilesWithOptions discovers AGENTS instruction files using upstream
+// Codex semantics: first match per directory (`AGENTS.override.md` else `AGENTS.md`
+// else configured fallbacks), walking only from the project root marker down to cwd
+// (or only cwd when no marker is found or markers is explicitly empty).
+func DiscoverAgentsFilesWithOptions(cwd, codexHome string, rootMarkers []string, markersExplicit bool, fallbackFilenames []string) []string {
 	var found []string
 	seen := map[string]bool{}
-	add := func(p string) {
-		if p == "" {
-			return
+
+	candidates := []string{"AGENTS.override.md", "AGENTS.md"}
+	for _, fb := range fallbackFilenames {
+		fb = strings.TrimSpace(fb)
+		if fb == "" || strings.ContainsAny(fb, `/\`) || fb == "." || fb == ".." {
+			continue
 		}
-		clean := filepath.Clean(p)
-		if seen[clean] {
-			return
-		}
-		if info, err := os.Stat(clean); err == nil && !info.IsDir() {
-			seen[clean] = true
-			found = append(found, clean)
+		if !slices.Contains(candidates, fb) {
+			candidates = append(candidates, fb)
 		}
 	}
 
+	addFirstInDir := func(dir string, names []string) {
+		if dir == "" {
+			return
+		}
+		for _, name := range names {
+			clean := filepath.Clean(filepath.Join(dir, name))
+			if seen[clean] {
+				return
+			}
+			if info, err := os.Stat(clean); err == nil && !info.IsDir() {
+				seen[clean] = true
+				found = append(found, clean)
+				return
+			}
+		}
+	}
+
+	// Global codexHome: first match of AGENTS.override.md else AGENTS.md.
 	if codexHome != "" {
-		add(filepath.Join(codexHome, "AGENTS.override.md"))
-		add(filepath.Join(codexHome, "AGENTS.md"))
+		addFirstInDir(codexHome, []string{"AGENTS.override.md", "AGENTS.md"})
 	}
 	if cwd == "" {
 		return found
@@ -223,34 +266,89 @@ func DiscoverAgentsFiles(cwd, codexHome string) []string {
 		return found
 	}
 
-	// Collect directories from workspace root (nearest .git) to absCwd.
-	var chain []string
-	cur := absCwd
-	for {
-		chain = append(chain, cur)
-		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
-			break
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		// Limit upward traversal to avoid scanning the entire filesystem when not in a git repo.
-		if len(chain) >= 8 {
-			break
-		}
-		cur = parent
+	markers := rootMarkers
+	if !markersExplicit && len(markers) == 0 {
+		markers = DefaultProjectRootMarkers()
 	}
-	slices.Reverse(chain)
-	for _, dir := range chain {
-		override := filepath.Join(dir, "AGENTS.override.md")
-		if info, err := os.Stat(override); err == nil && !info.IsDir() {
-			add(override)
-			continue
+
+	// Walk upwards from absCwd to find the nearest ancestor containing any root marker.
+	// If no marker is found (or markers is explicitly empty), only absCwd is checked.
+	var chain []string
+	if len(markers) == 0 {
+		chain = []string{absCwd}
+	} else {
+		var walked []string
+		cur := absCwd
+		foundRoot := false
+		for {
+			walked = append(walked, cur)
+			if dirHasAnyMarker(cur, markers) {
+				foundRoot = true
+				break
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
 		}
-		add(filepath.Join(dir, "AGENTS.md"))
+		if foundRoot {
+			slices.Reverse(walked)
+			chain = walked
+		} else {
+			chain = []string{absCwd}
+		}
+	}
+
+	for _, dir := range chain {
+		addFirstInDir(dir, candidates)
 	}
 	return found
+}
+
+func dirHasAnyMarker(dir string, markers []string) bool {
+	for _, m := range markers {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, m)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// LoadAgentsInstructions reads discovered AGENTS.md files under the configured
+// maxBytes budget, returning the assembled contents and any truncation warnings.
+func LoadAgentsInstructions(files []string, maxBytes int) (string, []string) {
+	if maxBytes <= 0 || len(files) == 0 {
+		return "", nil
+	}
+	remaining := maxBytes
+	var parts []string
+	var warnings []string
+
+	for _, f := range files {
+		if remaining <= 0 {
+			warnings = append(warnings, fmt.Sprintf("Skipped AGENTS instructions from %s because the %d-byte project_doc_max_bytes budget was exhausted.", f, maxBytes))
+			break
+		}
+		data, err := os.ReadFile(f)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		if len(data) > remaining {
+			warnings = append(warnings, fmt.Sprintf("Loaded only %d of %d bytes from %s under the %d-byte project_doc_max_bytes budget.", remaining, len(data), f, maxBytes))
+			data = data[:remaining]
+		}
+		remaining -= len(data)
+		text := strings.TrimSpace(string(data))
+		if text != "" {
+			parts = append(parts, fmt.Sprintf("--- Instructions from %s ---\n%s", f, text))
+		}
+	}
+	return strings.Join(parts, "\n\n"), warnings
 }
 
 // SavePigConfig atomically writes Pig-owned configuration while preserving
@@ -399,12 +497,33 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string) {
 		cfg.Profile = v
 		layer.Overrides["profile"] = v
 	}
-	if items, ok := doc.stringSliceVal("tui.statusline"); ok && len(items) > 0 {
-		cfg.Statusline = items
-		layer.Overrides["tui.statusline"] = items
-	} else if items, ok := doc.stringSliceVal("tui.status_line"); ok && len(items) > 0 {
+	if items, ok := doc.stringSliceVal("tui.status_line"); ok && len(items) > 0 {
 		cfg.Statusline = items
 		layer.Overrides["tui.status_line"] = items
+	} else if items, ok := doc.stringSliceVal("tui.statusline"); ok && len(items) > 0 {
+		cfg.Statusline = items
+		layer.Overrides["tui.statusline"] = items
+	}
+	if n, ok := doc.intVal("project_doc_max_bytes"); ok {
+		if n >= 0 {
+			cfg.ProjectDocMaxBytes = int(n)
+			layer.Overrides["project_doc_max_bytes"] = int(n)
+		} else {
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: invalid project_doc_max_bytes %d (must be >= 0)", path, n))
+		}
+	}
+	if items, ok := doc.stringSliceVal("project_doc_fallback_filenames"); ok {
+		cfg.ProjectDocFallbackFilenames = slices.Clone(items)
+		layer.Overrides["project_doc_fallback_filenames"] = items
+	}
+	if items, ok := doc.stringSliceVal("project_root_markers"); ok {
+		cfg.ProjectRootMarkers = slices.Clone(items)
+		cfg.ProjectRootMarkersSet = true
+		layer.Overrides["project_root_markers"] = items
+	}
+	if v, ok := doc.stringVal("instructions"); ok && strings.TrimSpace(v) != "" {
+		cfg.Instructions = v
+		layer.Overrides["instructions"] = v
 	}
 
 	// [profiles.<name>]
@@ -610,12 +729,20 @@ func ParseSandboxMode(s string) (SandboxMode, bool) {
 // ParseReasoningEffort normalizes and validates a reasoning effort level.
 func ParseReasoningEffort(s string) (ReasoningEffort, bool) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "none":
+		return EffortNone, true
+	case "minimal":
+		return EffortMinimal, true
 	case "low":
 		return EffortLow, true
 	case "medium":
 		return EffortMedium, true
 	case "high":
 		return EffortHigh, true
+	case "xhigh":
+		return EffortXHigh, true
+	case "max":
+		return EffortMax, true
 	default:
 		return "", false
 	}
@@ -643,6 +770,15 @@ func (d *tomlDoc) stringSliceVal(key string) ([]string, bool) {
 	}
 	ss, ok := v.([]string)
 	return ss, ok
+}
+
+func (d *tomlDoc) intVal(key string) (int64, bool) {
+	v, ok := d.values[key]
+	if !ok {
+		return 0, false
+	}
+	n, ok := v.(int64)
+	return n, ok
 }
 
 func (d *tomlDoc) subtables(prefix string) map[string]map[string]any {

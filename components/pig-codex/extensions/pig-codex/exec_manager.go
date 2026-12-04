@@ -1,0 +1,395 @@
+package pigcodex
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	maxExecSessions     = 64
+	maxExecOutputBytes  = 1024 * 1024 // 1 MiB cap per session
+	defaultYieldTimeMs  = 10000
+	maxYieldTimeMs      = 60000
+	execDrainPollWindow = 10 * time.Millisecond
+)
+
+// ExecSessionInfo describes a managed exec_command session for /ps listings.
+type ExecSessionInfo struct {
+	ID        int       `json:"session_id"`
+	Command   string    `json:"command"`
+	Workdir   string    `json:"workdir"`
+	Running   bool      `json:"running"`
+	ExitCode  int       `json:"exit_code"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+// ExecOutputResult is the structured result returned by exec_command and write_stdin.
+type ExecOutputResult struct {
+	SessionID int    `json:"session_id,omitempty"`
+	Output    string `json:"output"`
+	Running   bool   `json:"running"`
+	ExitCode  int    `json:"exit_code"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+type execSession struct {
+	id        int
+	command   string
+	workdir   string
+	startedAt time.Time
+
+	cmd   *exec.Cmd
+	stdin io.WriteCloser
+
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	readOff   int
+	truncated bool
+	exited    bool
+	exitCode  int
+	doneCh    chan struct{}
+	notifyCh  chan struct{}
+}
+
+func (es *execSession) writeOutput(p []byte) (int, error) {
+	origLen := len(p)
+	es.mu.Lock()
+	remain := maxExecOutputBytes - es.buf.Len()
+	if remain <= 0 {
+		es.truncated = true
+	} else if len(p) > remain {
+		_, _ = es.buf.Write(p[:remain])
+		es.truncated = true
+	} else {
+		_, _ = es.buf.Write(p)
+	}
+	notify := es.notifyCh
+	es.notifyCh = make(chan struct{})
+	es.mu.Unlock()
+	close(notify)
+	return origLen, nil
+}
+
+type execOutputWriter struct {
+	es *execSession
+}
+
+func (w execOutputWriter) Write(p []byte) (int, error) {
+	return w.es.writeOutput(p)
+}
+
+func (es *execSession) readDelta(maxTokens int) (string, bool, bool, int) {
+	es.mu.Lock()
+	defer es.mu.Unlock()
+
+	all := es.buf.Bytes()
+	var delta []byte
+	if es.readOff < len(all) {
+		delta = make([]byte, len(all)-es.readOff)
+		copy(delta, all[es.readOff:])
+		es.readOff = len(all)
+	}
+	truncated := es.truncated
+	text := string(delta)
+	if maxTokens > 0 {
+		maxBytes := maxTokens * 4
+		if len(text) > maxBytes {
+			text = text[:maxBytes]
+			truncated = true
+		}
+	}
+	return text, !es.exited, truncated, es.exitCode
+}
+
+func (es *execSession) waitForYield(ctx context.Context, yield time.Duration) {
+	if yield <= 0 {
+		return
+	}
+	timer := time.NewTimer(yield)
+	defer timer.Stop()
+
+	select {
+	case <-es.doneCh:
+		return
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+		return
+	}
+}
+
+func (es *execSession) kill() {
+	es.mu.Lock()
+	stdin := es.stdin
+	exited := es.exited
+	es.mu.Unlock()
+
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if !exited {
+		_ = killProcGroup(es.cmd)
+	}
+}
+
+// execManager manages bounded background shell sessions for exec_command / write_stdin.
+type execManager struct {
+	mu       sync.Mutex
+	nextID   atomic.Int64
+	sessions map[int]*execSession
+}
+
+func newExecManager() *execManager {
+	return &execManager{
+		sessions: make(map[int]*execSession),
+	}
+}
+
+func (m *execManager) start(ctx context.Context, workdir, command string, yieldMs, maxOutputTokens int) (ExecOutputResult, error) {
+	if strings.TrimSpace(command) == "" {
+		return ExecOutputResult{}, errors.New("cmd must not be empty")
+	}
+
+	m.mu.Lock()
+	m.evictIfFullLocked()
+	if len(m.sessions) >= maxExecSessions {
+		m.mu.Unlock()
+		return ExecOutputResult{}, fmt.Errorf("maximum concurrent exec sessions (%d) reached; use /stop to terminate running sessions", maxExecSessions)
+	}
+	id := int(m.nextID.Add(1))
+	m.mu.Unlock()
+
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("cmd.exe", "/C", command)
+	} else {
+		shell := "/bin/sh"
+		if _, err := os.Stat("/bin/bash"); err == nil {
+			shell = "/bin/bash"
+		}
+		cmd = exec.Command(shell, "-lc", command)
+	}
+	if workdir != "" {
+		cmd.Dir = workdir
+	}
+	configureProcGroup(cmd)
+	cmd.Cancel = nil // Managed explicitly via killProcGroup on /stop or shutdown.
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return ExecOutputResult{}, fmt.Errorf("open stdin pipe: %w", err)
+	}
+
+	es := &execSession{
+		id:        id,
+		command:   command,
+		workdir:   workdir,
+		startedAt: time.Now(),
+		cmd:       cmd,
+		stdin:     stdin,
+		doneCh:    make(chan struct{}),
+		notifyCh:  make(chan struct{}),
+	}
+	w := execOutputWriter{es: es}
+	cmd.Stdout = w
+	cmd.Stderr = w
+
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return ExecOutputResult{}, fmt.Errorf("start command: %w", err)
+	}
+
+	m.mu.Lock()
+	m.sessions[id] = es
+	m.mu.Unlock()
+
+	go func() {
+		waitErr := cmd.Wait()
+		code := 0
+		if waitErr != nil {
+			var exitErr *exec.ExitError
+			if errors.As(waitErr, &exitErr) {
+				code = exitErr.ExitCode()
+			} else {
+				code = 1
+			}
+		}
+		es.mu.Lock()
+		es.exited = true
+		es.exitCode = code
+		es.mu.Unlock()
+		close(es.doneCh)
+	}()
+
+	yield := clampYieldDuration(yieldMs)
+	es.waitForYield(ctx, yield)
+
+	out, running, truncated, exitCode := es.readDelta(maxOutputTokens)
+	if !running {
+		m.mu.Lock()
+		delete(m.sessions, id)
+		m.mu.Unlock()
+		return ExecOutputResult{
+			Output:    out,
+			Running:   false,
+			ExitCode:  exitCode,
+			Truncated: truncated,
+		}, nil
+	}
+
+	return ExecOutputResult{
+		SessionID: id,
+		Output:    out,
+		Running:   true,
+		ExitCode:  0,
+		Truncated: truncated,
+	}, nil
+}
+
+func (m *execManager) writeStdin(ctx context.Context, sessionID int, chars string, yieldMs, maxOutputTokens int) (ExecOutputResult, error) {
+	m.mu.Lock()
+	es, ok := m.sessions[sessionID]
+	m.mu.Unlock()
+	if !ok {
+		return ExecOutputResult{}, fmt.Errorf("unknown or already exited session_id %d", sessionID)
+	}
+
+	if chars != "" {
+		es.mu.Lock()
+		exited := es.exited
+		stdin := es.stdin
+		es.mu.Unlock()
+		if exited {
+			return ExecOutputResult{}, fmt.Errorf("session %d has already exited", sessionID)
+		}
+		if _, err := io.WriteString(stdin, chars); err != nil {
+			return ExecOutputResult{}, fmt.Errorf("write stdin to session %d: %w", sessionID, err)
+		}
+	}
+
+	yield := clampYieldDuration(yieldMs)
+	es.waitForYield(ctx, yield)
+
+	out, running, truncated, exitCode := es.readDelta(maxOutputTokens)
+	if !running {
+		m.mu.Lock()
+		delete(m.sessions, sessionID)
+		m.mu.Unlock()
+		return ExecOutputResult{
+			Output:    out,
+			Running:   false,
+			ExitCode:  exitCode,
+			Truncated: truncated,
+		}, nil
+	}
+
+	return ExecOutputResult{
+		SessionID: sessionID,
+		Output:    out,
+		Running:   true,
+		ExitCode:  0,
+		Truncated: truncated,
+	}, nil
+}
+
+func (m *execManager) list() []ExecSessionInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	infos := make([]ExecSessionInfo, 0, len(m.sessions))
+	for _, es := range m.sessions {
+		es.mu.Lock()
+		running := !es.exited
+		exitCode := es.exitCode
+		es.mu.Unlock()
+		infos = append(infos, ExecSessionInfo{
+			ID:        es.id,
+			Command:   es.command,
+			Workdir:   es.workdir,
+			Running:   running,
+			ExitCode:  exitCode,
+			StartedAt: es.startedAt,
+		})
+	}
+	sort.Slice(infos, func(i, j int) bool {
+		return infos[i].ID < infos[j].ID
+	})
+	return infos
+}
+
+func (m *execManager) stop(sessionID int) bool {
+	m.mu.Lock()
+	es, ok := m.sessions[sessionID]
+	if ok {
+		delete(m.sessions, sessionID)
+	}
+	m.mu.Unlock()
+	if !ok {
+		return false
+	}
+	es.kill()
+	select {
+	case <-es.doneCh:
+	case <-time.After(2 * time.Second):
+	}
+	return true
+}
+
+func (m *execManager) stopAll() int {
+	m.mu.Lock()
+	all := make([]*execSession, 0, len(m.sessions))
+	for id, es := range m.sessions {
+		all = append(all, es)
+		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+
+	for _, es := range all {
+		es.kill()
+	}
+	deadline := time.After(2 * time.Second)
+	for _, es := range all {
+		select {
+		case <-es.doneCh:
+		case <-deadline:
+			return len(all)
+		}
+	}
+	return len(all)
+}
+
+func (m *execManager) evictIfFullLocked() {
+	if len(m.sessions) < maxExecSessions {
+		return
+	}
+	// First evict any exited sessions.
+	for id, es := range m.sessions {
+		es.mu.Lock()
+		exited := es.exited
+		es.mu.Unlock()
+		if exited {
+			delete(m.sessions, id)
+		}
+	}
+}
+
+func clampYieldDuration(yieldMs int) time.Duration {
+	if yieldMs <= 0 {
+		yieldMs = defaultYieldTimeMs
+	}
+	if yieldMs > maxYieldTimeMs {
+		yieldMs = maxYieldTimeMs
+	}
+	return time.Duration(yieldMs) * time.Millisecond
+}

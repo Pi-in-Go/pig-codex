@@ -139,20 +139,20 @@ func TestStartupSizeAndAltScreenGuards(t *testing.T) {
 	}
 }
 
-func TestCodexStateExtractionNoJSONLeak(t *testing.T) {
-	cs, _ := openTestSession(t, 100, 28, nil)
+func TestCodexStateExtractionNoJSONLeakAndTwoLineFooter(t *testing.T) {
+	cs, _ := openTestSession(t, 100, 28, map[string]string{"HOME": "/Users/tester"})
 
 	state := CodexState{
-		Model:          "gpt-5.3-codex",
-		Effort:         "high",
+		Model:          "gpt-6.1-sol",
+		Effort:         "medium",
 		ApprovalPolicy: "on-request",
-		SandboxMode:    "workspace-write",
+		SandboxMode:    "danger-full-access",
 		PlanMode:       true,
-		Cwd:            "/repo/app",
+		Cwd:            "/Users/tester/work/app",
 		GitBranch:      "feat/codex",
 		GitDirty:       true,
-		Version:        "0.9.0",
-		Statusline:     []string{"sandbox-ok"},
+		Version:        "0.1.0",
+		Statusline:     []string{"model", "effort", "permissions", "git", "cwd"},
 	}
 	rawJSON, err := json.Marshal(state)
 	if err != nil {
@@ -199,10 +199,29 @@ func TestCodexStateExtractionNoJSONLeak(t *testing.T) {
 	if strings.Contains(plain, "codex-state:") || strings.Contains(plain, `"approvalPolicy"`) {
 		t.Fatalf("raw codex-state JSON leaked into rendered frame:\n%s", plain)
 	}
-	for _, want := range []string{"gpt-5.3-codex", "high", "on-request", "workspace-write", "feat/codex*", "ctx 42%", "? help"} {
+	// Never leak raw statusline item IDs or OpenAI Codex branding.
+	for _, forbidden := range []string{"model · effort · permissions", "OpenAI Codex", "Ask Codex"} {
+		if strings.Contains(plain, forbidden) {
+			t.Fatalf("forbidden string %q appeared in rendered frame:\n%s", forbidden, plain)
+		}
+	}
+	// Check PiG-Codex unboxed header, flat composer placeholder, and 2-line footer.
+	for _, want := range []string{
+		">_ PiG-Codex (v0.1.0)",
+		"~/work/app",
+		"To get started, describe a task or try one of these commands:",
+		"Ask PiG-Codex to do anything",
+		"gpt-6.1-sol medium · ~/work/app · feat/codex* · ctx 42% · danger-full-access",
+		"← for agents · ? for shortcuts",
+		"Plan mode (shift+tab)",
+	} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("expected rendered frame to contain %q, got:\n%s", want, plain)
 		}
+	}
+	// Header and composer must NOT be wrapped in rounded boxes.
+	if strings.Contains(plain, "╭") || strings.Contains(plain, "╰") {
+		t.Errorf("expected unboxed header and flat composer band with zero rounded box borders:\n%s", plain)
 	}
 }
 
@@ -448,7 +467,7 @@ func TestComposerVisibilityAndBoxSymmetryAtSmallSizes(t *testing.T) {
 				}
 			}
 		}
-		if topCount == 0 || topCount != botCount {
+		if topCount != botCount {
 			t.Errorf("size %dx%d: asymmetric box borders top=%d bot=%d\n%s", cols, rows, topCount, botCount, plain)
 		}
 	}
@@ -482,5 +501,305 @@ func TestKittyKeysAndKeyReleaseIgnored(t *testing.T) {
 	}
 	if !cs.expandTools {
 		t.Fatalf("expected expandTools to become true after Kitty Ctrl+E")
+	}
+}
+
+func TestStockBannerSuppressionAndWarningCaptureToF2Drawer(t *testing.T) {
+	cs, _ := openTestSession(t, 100, 32, map[string]string{"HOME": "/Users/tester"})
+
+	state := CodexState{
+		Model:    "gpt-6.1-sol",
+		Effort:   "medium",
+		Cwd:      "/Users/tester",
+		Version:  "0.1.0",
+		Warnings: []string{"Codex config deprecated key"},
+	}
+	rawJSON, _ := json.Marshal(state)
+
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionMain,
+				ID:     "startup.banner",
+				Index:  0,
+				Node: fe.Lines{Lines: []string{
+					"████████  ██  ██████",
+					"v0.9.0+1.7.0  escape interrupt",
+					"Press ctrl+o to expand tools",
+					"PiG can explain its own features",
+					"",
+					"[Context]",
+					"  AGENTS.md",
+					"",
+					"[Skills]",
+					"  ovnfs",
+					"",
+					"[Extension issues]",
+					"  legacy-ext failed to load",
+					"",
+					"[Skill warnings]",
+					"  broken-skill missing frontmatter",
+				}},
+			},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Sendable: true}},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 1, Node: fe.Footer{
+				ExtensionStatuses: []string{"codex-state:" + string(rawJSON)},
+			}},
+		},
+	})
+
+	cs.mu.Lock()
+	lines, _, _, _ := cs.renderFrameLocked(100, 32)
+	cs.mu.Unlock()
+	plain := tui.StripTerminalSequences(strings.Join(lines, "\n"))
+
+	for _, forbidden := range []string{"v0.9.0+1.7.0", "escape interrupt", "PiG can explain", "[Context]", "[Skills]", "[Extension issues]", "legacy-ext failed"} {
+		if strings.Contains(plain, forbidden) {
+			t.Errorf("expected stock PiG startup line %q to be suppressed, got:\n%s", forbidden, plain)
+		}
+	}
+	if !strings.Contains(plain, "⚠ 3 warnings · f2 to view") {
+		t.Fatalf("expected 3 merged warnings badge in footer, got:\n%s", plain)
+	}
+
+	// Press F2 (\x1bOQ) to open the warnings drawer.
+	if !cs.HandleInput("\x1bOQ") {
+		t.Fatalf("expected F2 to toggle warnings drawer")
+	}
+	cs.mu.Lock()
+	drawerLines, _, _, _ := cs.renderFrameLocked(100, 32)
+	cs.mu.Unlock()
+	drawerPlain := tui.StripTerminalSequences(strings.Join(drawerLines, "\n"))
+	if !strings.Contains(drawerPlain, "Warnings (1/3)") || !strings.Contains(drawerPlain, "Codex config deprecated key") {
+		t.Fatalf("expected first warning in drawer, got:\n%s", drawerPlain)
+	}
+
+	// Cycle with Right arrow to the captured host warning.
+	if !cs.HandleInput("\x1b[C") {
+		t.Fatalf("expected Right arrow to cycle warnings")
+	}
+	cs.mu.Lock()
+	drawerLines2, _, _, _ := cs.renderFrameLocked(100, 32)
+	cs.mu.Unlock()
+	drawerPlain2 := tui.StripTerminalSequences(strings.Join(drawerLines2, "\n"))
+	if !strings.Contains(drawerPlain2, "Warnings (2/3)") || !strings.Contains(drawerPlain2, "legacy-ext failed to load") {
+		t.Fatalf("expected second warning after Right arrow, got:\n%s", drawerPlain2)
+	}
+
+	// Press Esc to dismiss all warnings and close drawer.
+	if !cs.HandleInput("\x1b") {
+		t.Fatalf("expected Esc to dismiss warnings drawer")
+	}
+	cs.mu.Lock()
+	afterDismiss, _, _, _ := cs.renderFrameLocked(100, 32)
+	cs.mu.Unlock()
+	afterPlain := tui.StripTerminalSequences(strings.Join(afterDismiss, "\n"))
+	if strings.Contains(afterPlain, "⚠ 3 warnings") || strings.Contains(afterPlain, "Warnings (") {
+		t.Fatalf("expected warnings dismissed after Esc, got:\n%s", afterPlain)
+	}
+}
+
+func TestCenteredBrailleWatermarkAndDisappearance(t *testing.T) {
+	cs, _ := openTestSession(t, 100, 36, nil)
+
+	// Provide a custom Mark to verify frame.Mark capture too.
+	mark := &fe.Mark{
+		Width:  6,
+		Height: 6,
+		Pixels: []fe.MarkPixel{
+			{X: 1, Y: 1, Color: "#ff99cc"}, {X: 2, Y: 1, Color: "#ff99cc"}, {X: 3, Y: 1, Color: "#ff99cc"}, {X: 4, Y: 1, Color: "#ff99cc"},
+			{X: 1, Y: 2, Color: "#ff99cc"}, {X: 2, Y: 2, Color: "#ff99cc"}, {X: 3, Y: 2, Color: "#ff99cc"}, {X: 4, Y: 2, Color: "#ff99cc"},
+			{X: 1, Y: 3, Color: "#ff99cc"}, {X: 2, Y: 3, Color: "#ff99cc"}, {X: 3, Y: 3, Color: "#ff99cc"}, {X: 4, Y: 3, Color: "#ff99cc"},
+		},
+	}
+	_ = cs.Apply(fe.Frame{
+		Mark: mark,
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "", Sendable: true}},
+		},
+	})
+
+	cs.mu.Lock()
+	lines, _, _, _ := cs.renderFrameLocked(100, 36)
+	cs.mu.Unlock()
+	if !containsBraille(strings.Join(lines, "\n")) {
+		t.Fatalf("expected centered braille watermark on empty startup screen")
+	}
+
+	// Typing into composer hides watermark.
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Update, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "hello", Cursor: 5, Sendable: true}},
+		},
+	})
+	cs.mu.Lock()
+	typingLines, _, _, _ := cs.renderFrameLocked(100, 36)
+	cs.mu.Unlock()
+	if containsBraille(strings.Join(typingLines, "\n")) {
+		t.Fatalf("expected watermark to hide when composer has text")
+	}
+
+	// Clearing composer + adding a real user message keeps watermark hidden.
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Update, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "", Sendable: true}},
+			{Kind: fe.Insert, Region: fe.RegionMain, ID: "msg.1", Index: 0, Node: fe.MarkdownText{Role: fe.RoleUser, Text: "hi"}},
+		},
+	})
+	cs.mu.Lock()
+	afterMsgLines, _, _, _ := cs.renderFrameLocked(100, 36)
+	cs.mu.Unlock()
+	if containsBraille(strings.Join(afterMsgLines, "\n")) {
+		t.Fatalf("expected watermark to stay hidden once user turn exists")
+	}
+}
+
+func containsBraille(s string) bool {
+	for _, r := range s {
+		if r >= 0x2801 && r <= 0x28FF {
+			return true
+		}
+	}
+	return false
+}
+
+func TestShortcutsDrawerToggleAndFlatShadedComposer(t *testing.T) {
+	cs, _ := openTestSession(t, 90, 28, nil)
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "", Sendable: true}},
+		},
+	})
+
+	// Verify flat shaded composer band uses bgComposer (\x1b[48;2;30;34;38m) and clean cursor position.
+	cs.mu.Lock()
+	baseLines, curRow, curCol, showCur := cs.renderFrameLocked(90, 28)
+	cs.mu.Unlock()
+	if !showCur || curRow < 0 || curCol != 3 {
+		t.Fatalf("expected cursor at col 3 (after ' › '), got show=%v row=%d col=%d", showCur, curRow, curCol)
+	}
+	if !strings.Contains(strings.Join(baseLines, "\n"), bgComposer) {
+		t.Fatalf("expected flat shaded composer background SGR %q", bgComposer)
+	}
+
+	// Press '?' on empty composer to open shortcuts drawer.
+	if !cs.HandleInput("?") {
+		t.Fatalf("expected '?' on empty composer to open shortcuts drawer")
+	}
+	cs.mu.Lock()
+	openLines, _, _, _ := cs.renderFrameLocked(90, 28)
+	cs.mu.Unlock()
+	openPlain := tui.StripTerminalSequences(strings.Join(openLines, "\n"))
+	if !strings.Contains(openPlain, "Shortcuts") || !strings.Contains(openPlain, "Shift+Tab") {
+		t.Fatalf("expected shortcuts drawer visible, got:\n%s", openPlain)
+	}
+
+	// Press Esc to close shortcuts drawer.
+	if !cs.HandleInput("\x1b") {
+		t.Fatalf("expected Esc to close shortcuts drawer")
+	}
+	cs.mu.Lock()
+	closedLines, _, _, _ := cs.renderFrameLocked(90, 28)
+	cs.mu.Unlock()
+	if strings.Contains(tui.StripTerminalSequences(strings.Join(closedLines, "\n")), "Shortcuts") {
+		t.Fatalf("expected shortcuts drawer closed after Esc")
+	}
+
+	// Pressing '?' when composer is non-empty must NOT be stolen by shortcuts drawer.
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Update, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "why", Cursor: 3, Sendable: true}},
+		},
+	})
+	if cs.HandleInput("?") {
+		t.Fatalf("expected '?' to pass through when composer is non-empty")
+	}
+}
+
+func TestStructuredTranscriptClickSuppressionWarningToastAndToolTitles(t *testing.T) {
+	cs, _ := openTestSession(t, 100, 30, nil)
+
+	// Verify StructuredTranscriptSession is implemented and enables Toasts/AssistantTurns/FormCards.
+	opts := cs.StructuredTranscript()
+	if !opts.Toasts || !opts.AssistantTurns || !opts.FormCards {
+		t.Fatalf("expected all StructuredTranscriptOptions enabled, got %+v", opts)
+	}
+
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			// PiG stock logo arrives under generic ID "n0" with Click != nil.
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionMain,
+				ID:     "n0",
+				Index:  0,
+				Node: fe.Lines{
+					Lines: []string{"custom logo row 1", "custom logo row 2"},
+					Click: &fe.Area{Row: 0, Column: 0, Rows: 2, Columns: 17},
+				},
+			},
+			// Warning toast should route into F2 warnings drawer instead of transcript.
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionMain,
+				ID:     "n1",
+				Index:  1,
+				Node: fe.Toast{
+					Level: fe.ToastWarning,
+					Text:  "MCP server timed out",
+				},
+			},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "editing", Cursor: 3, Sendable: true}},
+		},
+	})
+
+	cs.mu.Lock()
+	lines, _, _, _ := cs.renderFrameLocked(100, 30)
+	cs.mu.Unlock()
+	plain := tui.StripTerminalSequences(strings.Join(lines, "\n"))
+
+	if strings.Contains(plain, "custom logo row 1") {
+		t.Fatalf("expected Click != nil startup logo under ID n0 to be suppressed:\n%s", plain)
+	}
+	if strings.Contains(plain, "[warn] MCP server timed out") {
+		t.Fatalf("expected warning toast to be routed to warnings drawer, not transcript:\n%s", plain)
+	}
+	if !strings.Contains(plain, "⚠ 1 warning · f2 to view") {
+		t.Fatalf("expected warning toast routed to footer warning badge:\n%s", plain)
+	}
+
+	// When editor has text, Ctrl+E and Ctrl+P must NOT be stolen (preserve editor end-of-line/history).
+	if cs.HandleInput("\x1b[101;5u") {
+		t.Fatalf("expected Ctrl+E to pass through to editor when editor has text")
+	}
+	if cs.HandleInput("\x1b[112;5u") {
+		t.Fatalf("expected Ctrl+P to pass through to editor when editor has text")
+	}
+	// Ctrl+T and Ctrl+O always toggle tool expansion.
+	if !cs.HandleInput("\x1b[116;5u") || !cs.expandTools {
+		t.Fatalf("expected Ctrl+T to toggle expandTools")
+	}
+	if !cs.HandleInput("\x1b[111;5u") || cs.expandTools {
+		t.Fatalf("expected Ctrl+O to toggle expandTools back off")
+	}
+
+	// Verify Codex tool card title formatting for all Codex tool names.
+	cases := []struct {
+		card fe.ToolCard
+		want string
+	}{
+		{fe.ToolCard{Name: "shell_command", Arguments: map[string]any{"command": "go test ./..."}}, "Ran go test ./..."},
+		{fe.ToolCard{Name: "exec_command", Arguments: map[string]any{"cmd": "ls -la"}}, "Ran ls -la"},
+		{fe.ToolCard{Name: "write_stdin", Arguments: map[string]any{"chars": "y"}}, "Sent stdin y"},
+		{fe.ToolCard{Name: "apply_patch", Arguments: map[string]any{"path": "render.go"}}, "Edited render.go"},
+		{fe.ToolCard{Name: "update_plan"}, "Plan updated"},
+		{fe.ToolCard{Name: "view_image", Arguments: map[string]any{"path": "shot.png"}}, "Viewed shot.png"},
+		{fe.ToolCard{Name: "request_user_input", Arguments: map[string]any{"question": "Deploy now?"}}, "Asked Deploy now?"},
+	}
+	for _, tc := range cases {
+		if got := formatCodexToolTitle(tc.card); got != tc.want {
+			t.Errorf("formatCodexToolTitle(%q) = %q, want %q", tc.card.Name, got, tc.want)
+		}
 	}
 }

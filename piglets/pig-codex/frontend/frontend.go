@@ -44,6 +44,7 @@ type CodexState struct {
 	Version        string     `json:"version"`
 	CodexHome      string     `json:"codexHome"`
 	Permissions    string     `json:"permissions"`
+	Warnings       []string   `json:"warnings,omitempty"`
 }
 
 // Frontend is the factory symbol discovered by PiG's fused Piglet builder.
@@ -55,6 +56,7 @@ func Frontend() fe.Frontend {
 func New() fe.Frontend {
 	return &codexFrontend{}
 }
+
 type codexFrontend struct{}
 
 func (f *codexFrontend) Open(env fe.Env) (fe.Session, error) {
@@ -139,35 +141,49 @@ type codexSession struct {
 
 	nodes        map[fe.Region][]treeNode
 	theme        *fe.Theme
+	mark         *fe.Mark
 	sessionFile  string
 	programState string
 
-	codexState     CodexState
-	hasCodexState  bool
-	lastFooter     *fe.Footer
-	lastEditor     *fe.Editor
-	overlayCache   map[string]fe.Overlay
-	overlayOrder   []string
-	activeOverlays map[string]struct{}
+	codexState        CodexState
+	hasCodexState     bool
+	hostWarnings      []string
+	dismissedWarnings map[string]struct{}
+	lastFooter        *fe.Footer
+	lastEditor        *fe.Editor
+	overlayCache      map[string]fe.Overlay
+	overlayOrder      []string
+	activeOverlays    map[string]struct{}
 
 	scrollOffset  int // 0 = pinned to bottom; >0 = scrolled up by N visual lines
 	expandTools   bool
 	planCollapsed bool
+	shortcutsOpen bool
+	warningsOpen  bool
+	warningIndex  int
 	spinnerTick   int
-
-	stopCh       chan struct{}
-	stopOnce     sync.Once
-	spinStopCh   chan struct{}
-	spinRunning  bool
-	lastPaint    string
-	inputStarted bool
+	stopCh        chan struct{}
+	stopOnce      sync.Once
+	spinStopCh    chan struct{}
+	spinRunning   bool
+	lastPaint     string
+	inputStarted  bool
 }
 
 var (
-	_ fe.Session              = (*codexSession)(nil)
-	_ fe.ScreenSession        = (*codexSession)(nil)
-	_ fe.ProgramStatusSession = (*codexSession)(nil)
+	_ fe.Session                     = (*codexSession)(nil)
+	_ fe.ScreenSession               = (*codexSession)(nil)
+	_ fe.ProgramStatusSession        = (*codexSession)(nil)
+	_ fe.StructuredTranscriptSession = (*codexSession)(nil)
 )
+
+func (s *codexSession) StructuredTranscript() fe.StructuredTranscriptOptions {
+	return fe.StructuredTranscriptOptions{
+		Toasts:         true,
+		AssistantTurns: true,
+		FormCards:      true,
+	}
+}
 
 func (s *codexSession) startResizeWatcher() {
 	go watchResize(s.stopCh, func(cols, rows int) {
@@ -277,6 +293,14 @@ func (s *codexSession) Apply(frame fe.Frame) error {
 		t := *frame.Theme
 		s.theme = &t
 	}
+	if frame.Mark != nil {
+		cp := *frame.Mark
+		if len(frame.Mark.Pixels) > 0 {
+			cp.Pixels = make([]fe.MarkPixel, len(frame.Mark.Pixels))
+			copy(cp.Pixels, frame.Mark.Pixels)
+		}
+		s.mark = &cp
+	}
 
 	for _, op := range frame.Ops {
 		s.applyOpLocked(op)
@@ -378,6 +402,27 @@ func (s *codexSession) syncDerivedStateLocked() {
 			s.lastFooter = &sanitized
 		}
 	}
+
+	// Extract host extension/skill warnings from main region startup Lines nodes and warning Toasts.
+	var hostWarns []string
+	for _, n := range s.nodes[fe.RegionMain] {
+		switch v := n.Node.(type) {
+		case fe.Lines:
+			_, warns := classifyStockStartupLines(n.ID, v)
+			hostWarns = append(hostWarns, warns...)
+		case fe.Toast:
+			if v.Level == fe.ToastWarning {
+				msg := strings.TrimSpace(tui.StripTerminalSequences(v.Text))
+				if msg == "" && len(v.Lines) > 0 {
+					msg = strings.TrimSpace(tui.StripTerminalSequences(strings.Join(v.Lines, " ")))
+				}
+				if msg != "" {
+					hostWarns = append(hostWarns, msg)
+				}
+			}
+		}
+	}
+	s.hostWarnings = hostWarns
 }
 
 func (s *codexSession) extractCodexStateLocked(f fe.Footer) fe.Footer {
@@ -472,13 +517,84 @@ func (s *codexSession) HandleInput(data string) bool {
 	if s.hasCapturingOverlayLocked() || s.hasActiveSelectorOrSettingsLocked() {
 		return false
 	}
+	// Handle F2 warnings drawer toggle anytime (outside capturing overlays/selectors).
+	if isF2Key(data) {
+		s.warningsOpen = !s.warningsOpen
+		if s.warningsOpen {
+			s.shortcutsOpen = false
+			warns := s.activeWarningsLocked()
+			if s.warningIndex >= len(warns) {
+				s.warningIndex = 0
+			}
+		}
+		s.paintLocked()
+		return true
+	}
+
+	// Handle keys while the warnings drawer is open.
+	if s.warningsOpen {
+		switch {
+		case isEscapeKey(data):
+			if s.dismissedWarnings == nil {
+				s.dismissedWarnings = make(map[string]struct{})
+			}
+			for _, w := range s.activeWarningsLocked() {
+				s.dismissedWarnings[w] = struct{}{}
+			}
+			s.warningsOpen = false
+			s.warningIndex = 0
+			s.paintLocked()
+			return true
+		case tui.MatchesKey(data, tui.Key.Left):
+			if n := len(s.activeWarningsLocked()); n > 0 {
+				s.warningIndex = (s.warningIndex - 1 + n) % n
+				s.paintLocked()
+			}
+			return true
+		case tui.MatchesKey(data, tui.Key.Right):
+			if n := len(s.activeWarningsLocked()); n > 0 {
+				s.warningIndex = (s.warningIndex + 1) % n
+				s.paintLocked()
+			}
+			return true
+		}
+	}
+
+	// Handle keys while the shortcuts drawer is open.
+	if s.shortcutsOpen {
+		if isEscapeKey(data) || isQuestionKey(data) {
+			s.shortcutsOpen = false
+			s.paintLocked()
+			return true
+		}
+	}
+
+	// Pressing '?' on an empty composer toggles the shortcuts drawer.
+	if isQuestionKey(data) && s.isComposerEmptyLocked() {
+		s.shortcutsOpen = !s.shortcutsOpen
+		if s.shortcutsOpen {
+			s.warningsOpen = false
+		}
+		s.paintLocked()
+		return true
+	}
 
 	switch {
+	case tui.MatchesKey(data, tui.Key.Ctrl("t")), tui.MatchesKey(data, tui.Key.Ctrl("o")):
+		s.expandTools = !s.expandTools
+		s.paintLocked()
+		return true
 	case tui.MatchesKey(data, tui.Key.Ctrl("e")):
+		if !s.isComposerEmptyLocked() {
+			return false
+		}
 		s.expandTools = !s.expandTools
 		s.paintLocked()
 		return true
 	case tui.MatchesKey(data, tui.Key.Ctrl("p")):
+		if !s.isComposerEmptyLocked() {
+			return false
+		}
 		if len(s.codexState.Plan) > 0 {
 			s.planCollapsed = !s.planCollapsed
 			s.paintLocked()
@@ -507,6 +623,67 @@ func (s *codexSession) HandleInput(data string) bool {
 		return false
 	}
 	return false
+}
+
+func isF2Key(data string) bool {
+	if data == "\x1bOQ" || data == "\x1b[12~" || data == "\x1b[57365u" {
+		return true
+	}
+	return tui.MatchesKey(data, tui.Key.F2) || tui.MatchesKey(data, "f2")
+}
+
+func isEscapeKey(data string) bool {
+	return data == "\x1b" || tui.MatchesKey(data, tui.Key.Escape)
+}
+
+func isQuestionKey(data string) bool {
+	if data == "?" {
+		return true
+	}
+	if ch, ok := tui.DecodePrintableKey(data); ok && ch == "?" {
+		return true
+	}
+	return false
+}
+
+func (s *codexSession) isComposerEmptyLocked() bool {
+	for _, n := range s.nodes[fe.RegionDock] {
+		if ed, ok := n.Node.(fe.Editor); ok {
+			return ed.Text == ""
+		}
+	}
+	if s.lastEditor != nil {
+		return s.lastEditor.Text == ""
+	}
+	return true
+}
+
+func (s *codexSession) activeWarningsLocked() []string {
+	total := len(s.codexState.Warnings) + len(s.hostWarnings)
+	if total == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, total)
+	out := make([]string, 0, total)
+	add := func(list []string) {
+		for _, raw := range list {
+			clean := strings.TrimSpace(tui.StripTerminalSequences(raw))
+			if clean == "" {
+				continue
+			}
+			if _, dismissed := s.dismissedWarnings[clean]; dismissed {
+				continue
+			}
+			if _, dup := seen[clean]; dup {
+				continue
+			}
+			seen[clean] = struct{}{}
+			out = append(out, clean)
+		}
+	}
+	add(s.codexState.Warnings)
+	add(s.hostWarnings)
+	return out
 }
 
 func (s *codexSession) handleMouseWheelLocked(data string) bool {
