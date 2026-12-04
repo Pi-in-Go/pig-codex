@@ -1,0 +1,18 @@
+name: pig-codex
+description: "Unofficial Go port of OpenAI Codex CLI (Apache-2.0) as a fused PiG Piglet with V4A apply_patch, ~/.codex/config.toml read-only drop-in, approval/sandbox policies, and a native D91 Codex TUI frontend."
+release:
+  version: 0.1.0
+build:
+  extensionRealization: fused
+  targets: [darwin/arm64, linux/amd64]
+
+packages:
+  pig-codex: local:../../components/pig-codex
+
+extensions:
+  - name: pig-codex
+    origins: [package:pig-codex]
+
+slots:
+  frontend:
+    member: ./frontend

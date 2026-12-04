@@ -1,0 +1,33 @@
+{
+  "name": "@pi-in-go/pig-codex",
+  "version": "0.1.0",
+  "description": "Pure-Go OpenAI Codex CLI port for PiG: read-only ~/.codex/config.toml drop-in, V4A apply_patch, approval/sandbox policy, Codex tools, and slash commands",
+  "keywords": [
+    "pig-package",
+    "codex",
+    "openai",
+    "apply-patch",
+    "sandbox",
+    "extension",
+    "piglet"
+  ],
+  "license": "Apache-2.0",
+  "author": "Pi-in-Go Contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pi-in-Go/pig-codex.git",
+    "directory": "components/pig-codex"
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "LICENSE",
+    "CREDITS.md",
+    "provenance.json"
+  ],
+  "pi": {
+    "extensions": [
+      "extensions/pig-codex"
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "upstream": {
+    "name": "openai/codex",
+    "version": "main",
+    "repoUrl": "https://github.com/openai/codex",
+    "commit": "b5f14a17b37bfe554022d900ba130227377fc5f1"
+  },
+  "items": [
+    { "id": "tool:shell_command", "category": "tool", "name": "shell_command", "upstreamRef": "codex-rs/core/src/tools/handlers/shell.rs" },
+    { "id": "tool:apply_patch", "category": "tool", "name": "apply_patch", "upstreamRef": "codex-rs/apply-patch/src/lib.rs" },
+    { "id": "tool:update_plan", "category": "tool", "name": "update_plan", "upstreamRef": "codex-rs/core/src/tools/handlers/plan.rs" },
+    { "id": "tool:view_image", "category": "tool", "name": "view_image", "upstreamRef": "codex-rs/core/src/tools/handlers/view_image.rs" },
+    { "id": "tool:request_user_input", "category": "tool", "name": "request_user_input", "upstreamRef": "codex-rs/core/src/tools/handlers/request_user_input.rs" },
+    { "id": "command:status", "category": "command", "name": "/status", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
+    { "id": "command:diff", "category": "command", "name": "/diff", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
+    { "id": "command:plan", "category": "command", "name": "/plan", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
+    { "id": "command:approvals", "category": "command", "name": "/approvals", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
+    { "id": "command:sandbox", "category": "command", "name": "/sandbox", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
+    { "id": "command:effort", "category": "command", "name": "/effort", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
+    { "id": "command:statusline", "category": "command", "name": "/statusline", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
+    { "id": "command:debug-config", "category": "command", "name": "/debug-config", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
+    { "id": "config:codex-toml-dropin", "category": "config", "name": "~/.codex/config.toml drop-in", "upstreamRef": "codex-rs/core/src/config/mod.rs" },
+    { "id": "policy:approval-sandbox", "category": "permission", "name": "approval & sandbox policy", "upstreamRef": "codex-rs/core/src/exec_policy.rs" },
+    { "id": "ui:d91-codex-tui", "category": "ui", "name": "D91 Codex TUI frontend", "upstreamRef": "codex-rs/tui/src/app.rs" }
+  ]
+}

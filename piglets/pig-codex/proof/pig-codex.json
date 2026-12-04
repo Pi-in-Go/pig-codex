@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "name": "pig-codex-parity",
+  "agent": "pig-codex",
+  "binary": "pig-codex",
+  "protocol": "openai",
+  "portMapFile": "portmap.json",
+  "model": {
+    "provider": "porter",
+    "id": "porter-1",
+    "name": "Porter 1",
+    "reasoning": true,
+    "contextWindow": 128000,
+    "maxTokens": 4096
+  },
+  "dropIn": [
+    {
+      "id": "codex-config-readonly-dropin",
+      "description": "Reads ~/.codex/config.toml read-only and never mutates it.",
+      "upstreamFiles": {
+        ".codex/config.toml": "model = \"o4-mini\"\nmodel_reasoning_effort = \"high\"\napproval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n"
+      },
+      "prompt": "Reply with OK.",
+      "turns": [
+        { "text": "OK" }
+      ],
+      "expect": {
+        "finalTextContains": ["OK"]
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "codex-apply-patch-and-update-plan",
+      "description": "Exercises apply_patch and update_plan tools end-to-end inside the compiled pig-codex binary.",
+      "homeFiles": {
+        ".codex/config.toml": "approval_policy = \"never\"\nsandbox_mode = \"workspace-write\"\n"
+      },
+      "prompt": "Create hello.txt and update the plan.",
+      "turns": [
+        {
+          "toolCalls": [
+            {
+              "name": "update_plan",
+              "arguments": {
+                "plan": [
+                  { "step": "Create hello.txt", "status": "completed" }
+                ]
+              }
+            },
+            {
+              "name": "apply_patch",
+              "arguments": {
+                "input": "*** Begin Patch\n*** Add File: hello.txt\n+hello from pig-codex\n*** End Patch\n"
+              }
+            }
+          ]
+        },
+        { "text": "DONE_CODEX" }
+      ],
+      "expect": {
+        "finalTextContains": ["DONE_CODEX"],
+        "filesExist": ["hello.txt"],
+        "filesContain": { "hello.txt": "hello from pig-codex" }
+      }
+    }
+  ],
+  "ptySuites": [
+    {
+      "id": "codex-d91-startup-resize-and-box-invariants",
+      "description": "Verifies pig-codex D91 TUI startup, box symmetry, composer visibility, resize to 80x24 and 60x18, and no stock footer leak.",
+      "cols": 140,
+      "rows": 36,
+      "timeoutSec": 30,
+      "steps": [
+        {
+          "name": "startup-140x36",
+          "action": "wait_settle",
+          "ms": 6000,
+          "waitFor": ["Codex"],
+          "contains": ["Codex"],
+          "notContains": ["codex-state:"],
+          "minSGRCount": 10,
+          "requireBoxSymmetry": true,
+          "forbidDoubleBox": true,
+          "forbidStockFooter": true,
+          "requireComposerVisible": true,
+          "requireAlive": true
+        },
+        {
+          "name": "resize-80x24",
+          "action": "resize",
+          "cols": 80,
+          "rows": 24
+        },
+        {
+          "name": "assert-80x24",
+          "action": "wait_settle",
+          "ms": 3000,
+          "minWaitMs": 300,
+          "notContains": ["codex-state:"],
+          "requireBoxSymmetry": true,
+          "forbidStockFooter": true,
+          "requireComposerVisible": true,
+          "requireAlive": true
+        },
+        {
+          "name": "resize-60x18",
+          "action": "resize",
+          "cols": 60,
+          "rows": 18
+        },
+        {
+          "name": "assert-60x18",
+          "action": "wait_settle",
+          "ms": 3000,
+          "minWaitMs": 300,
+          "notContains": ["codex-state:"],
+          "requireBoxSymmetry": true,
+          "requireComposerVisible": true,
+          "requireAlive": true
+        }
+      ]
+    }
+  ]
+}

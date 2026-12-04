@@ -1,0 +1,17 @@
+{
+  "origin": "port",
+  "authors": [
+    "Pi-in-Go Contributors"
+  ],
+  "license": "Apache-2.0",
+  "licenseFile": "LICENSE",
+  "upstreams": [
+    {
+      "name": "openai/codex",
+      "repo": "https://github.com/openai/codex",
+      "commit": "b5f14a17b3",
+      "license": "Apache-2.0",
+      "notes": "Pure-Go port of Codex CLI configuration, V4A apply_patch grammar, approval/sandbox policy evaluator, canonical tools, and slash commands."
+    }
+  ]
+}
