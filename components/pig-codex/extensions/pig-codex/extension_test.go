@@ -396,6 +396,9 @@ type testHost struct {
 
 func startExtensionHarness(t *testing.T, cwd string) (*testHost, func()) {
 	t.Helper()
+	if os.Getenv("PIG_CODING_AGENT_DIR") == "" {
+		t.Setenv("PIG_CODING_AGENT_DIR", t.TempDir())
+	}
 	hostConn, extConn := net.Pipe()
 	ext := Extension()
 
@@ -604,6 +607,16 @@ func (h *testHost) handleHostCall(id, method string, args map[string]any) {
 		h.mu.Lock()
 		h.shutdownCalled = true
 		h.mu.Unlock()
+	case "watchSessionLog":
+		result = map[string]any{"entries": []any{}, "entryCount": 0, "hasMore": false, "leafId": ""}
+	case "getSessionID":
+		result = map[string]any{"sessionId": "test-session-1"}
+	case "getSessionFile":
+		result = map[string]any{}
+	case "getSessionName":
+		result = map[string]any{}
+	case "switchSession":
+		result = map[string]any{"cancelled": false}
 	}
 	raw, _ := json.Marshal(result)
 	cr, _ := json.Marshal(map[string]any{"result": json.RawMessage(raw)})

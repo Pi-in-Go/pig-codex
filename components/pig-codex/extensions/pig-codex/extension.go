@@ -72,22 +72,23 @@ Commit & Pull Request Guidelines
 // CodexState is the agreed JSON snapshot published via
 // ctx.SetStatus("codex", "codex-state:"+json) to the pig-codex frontend.
 type CodexState struct {
-	Model          string        `json:"model"`
-	Effort         string        `json:"effort"`
-	ApprovalPolicy string        `json:"approvalPolicy"`
-	SandboxMode    string        `json:"sandboxMode"`
-	PlanMode       bool          `json:"planMode"`
-	Plan           []PlanStep    `json:"plan"`
-	Profile        string        `json:"profile"`
-	Cwd            string        `json:"cwd"`
-	GitBranch      string        `json:"gitBranch"`
-	GitDirty       bool          `json:"gitDirty"`
-	Statusline     []string      `json:"statusline"`
-	Version        string        `json:"version"`
-	CodexHome      string        `json:"codexHome"`
-	Permissions    string        `json:"permissions"`
-	Warnings       []string      `json:"warnings,omitempty"`
-	ActiveProcs    []ProcSummary `json:"activeProcs,omitempty"`
+	Model          string           `json:"model"`
+	Effort         string           `json:"effort"`
+	ApprovalPolicy string           `json:"approvalPolicy"`
+	SandboxMode    string           `json:"sandboxMode"`
+	PlanMode       bool             `json:"planMode"`
+	Plan           []PlanStep       `json:"plan"`
+	Profile        string           `json:"profile"`
+	Cwd            string           `json:"cwd"`
+	GitBranch      string           `json:"gitBranch"`
+	GitDirty       bool             `json:"gitDirty"`
+	Statusline     []string         `json:"statusline"`
+	Version        string           `json:"version"`
+	CodexHome      string           `json:"codexHome"`
+	Permissions    string           `json:"permissions"`
+	Warnings       []string         `json:"warnings,omitempty"`
+	ActiveProcs    []ProcSummary    `json:"activeProcs,omitempty"`
+	Sessions       []SessionSummary `json:"sessions,omitempty"`
 }
 
 // ProcSummary is a lightweight summary of an active background exec_command session.
@@ -100,15 +101,19 @@ type ProcSummary struct {
 type codexRuntime struct {
 	mu sync.RWMutex
 
-	cfg        CodexConfig
-	cwd        string
-	planMode   bool
-	plan       []PlanStep
-	gitBranch  string
-	gitDirty   bool
-	agentsText string
-	agentsWarn []string
-	execMgr    *execManager
+	cfg         CodexConfig
+	cwd         string
+	planMode    bool
+	plan        []PlanStep
+	gitBranch   string
+	gitDirty    bool
+	agentsText  string
+	agentsWarn  []string
+	execMgr     *execManager
+	sessions    []SessionSummary
+	linkedCodex *linkedCodexSession
+	plugins     []CodexPlugin
+	turnActive  bool
 
 	// Single-flight async git probe coordination.
 	gitProbeRunning bool
@@ -166,7 +171,9 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.agentsWarn = agentsWarn
 		s.shutdown = false
 		s.mu.Unlock()
-
+		s.restoreLinkedCodexFromContext(ctx)
+		s.discoverPlugins()
+		s.refreshSessions(ctx)
 		s.publishState(ctx)
 		s.triggerGitProbe(ctx)
 		return nil, nil
@@ -229,19 +236,60 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		return map[string]any{"messages": filtered}, nil
 	})
 
-	ext.OnEvent(sdk.EventTurnEnd, func(ctx sdk.Context, _ map[string]any) (any, error) {
+	ext.OnEvent(sdk.EventSessionInfoChanged, func(ctx sdk.Context, _ map[string]any) (any, error) {
+		name := strings.TrimSpace(ctx.SessionName())
+		if name == "" {
+			if sn, err := ctx.GetSessionName(); err == nil && sn != nil {
+				name = strings.TrimSpace(*sn)
+			}
+		}
+		s.mu.RLock()
+		codexHome := s.cfg.CodexHome
+		link := s.linkedCodex
+		s.mu.RUnlock()
+		if link != nil && link.CodexID != "" && name != "" {
+			_ = appendCodexSessionIndexTitle(codexHome, link.CodexID, name)
+		}
+		s.refreshSessions(ctx)
+		s.publishState(ctx)
+		return nil, nil
+	})
+
+	ext.OnEvent(sdk.EventTurnStart, func(ctx sdk.Context, _ map[string]any) (any, error) {
+		s.mu.Lock()
+		s.turnActive = true
+		s.mu.Unlock()
+		s.refreshSessions(ctx)
+		s.publishState(ctx)
+		return nil, nil
+	})
+
+	ext.OnEvent(sdk.EventMessageEnd, func(_ sdk.Context, data map[string]any) (any, error) {
+		s.handleMessageEndForWriteBack(data)
+		return nil, nil
+	})
+
+	ext.OnEvent(sdk.EventTurnEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
+		s.mu.Lock()
+		s.turnActive = false
+		s.mu.Unlock()
+		s.handleMessageEndForWriteBack(data)
 		s.syncHostModel(ctx)
+		s.refreshSessions(ctx)
 		s.publishState(ctx)
 		s.triggerGitProbe(ctx)
 		return nil, nil
 	})
 
 	ext.OnEvent(sdk.EventAgentSettled, func(ctx sdk.Context, _ map[string]any) (any, error) {
+		s.mu.Lock()
+		s.turnActive = false
+		s.mu.Unlock()
 		s.syncHostModel(ctx)
+		s.refreshSessions(ctx)
 		s.publishState(ctx)
 		return nil, nil
 	})
-
 	ext.OnEvent(sdk.EventSessionShutdown, func(_ sdk.Context, _ map[string]any) (any, error) {
 		s.stopProbes()
 		s.execMgr.stopAll()
@@ -384,6 +432,58 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		return s.cmdClear(ctx)
 	})
 
+	ext.RegisterCommand("takeover", sdk.CommandOptions{
+		Description: "Take over a Codex session (with live write-back), switch to a PiG session, or start 'new'",
+		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
+			s.mu.RLock()
+			sessCopy := slices.Clone(s.sessions)
+			s.mu.RUnlock()
+			items := []sdk.AutocompleteItem{
+				{Value: "new", Description: "Start a fresh session"},
+			}
+			for _, sess := range sessCopy {
+				items = append(items, sdk.AutocompleteItem{
+					Value:       sess.ID,
+					Description: fmt.Sprintf("[%s] %s", sess.Source, sess.Title),
+				})
+			}
+			return filterCompletions(prefix, items), nil
+		},
+		Handler: func(ctx sdk.Context, args string) error {
+			return s.takeoverSession(ctx, args)
+		},
+	})
+
+	ext.RegisterCommand("resume", sdk.CommandOptions{
+		Description: "Alias for /takeover — resume a Codex or PiG session",
+		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
+			s.mu.RLock()
+			sessCopy := slices.Clone(s.sessions)
+			s.mu.RUnlock()
+			items := []sdk.AutocompleteItem{
+				{Value: "new", Description: "Start a fresh session"},
+			}
+			for _, sess := range sessCopy {
+				items = append(items, sdk.AutocompleteItem{
+					Value:       sess.ID,
+					Description: fmt.Sprintf("[%s] %s", sess.Source, sess.Title),
+				})
+			}
+			return filterCompletions(prefix, items), nil
+		},
+		Handler: func(ctx sdk.Context, args string) error {
+			return s.takeoverSession(ctx, args)
+		},
+	})
+
+	ext.Command("sessions", "List discovered Codex and PiG sessions and active write-back status", func(ctx sdk.Context, _ string) error {
+		return s.cmdSessions(ctx)
+	})
+
+	ext.Command("plugins", "List installed Codex plugins, skills, MCP servers, and commands", func(ctx sdk.Context, _ string) error {
+		return s.cmdPlugins(ctx)
+	})
+
 	ext.Command("exit", "Exit PiG-Codex cleanly", func(ctx sdk.Context, _ string) error {
 		return s.cmdExit(ctx)
 	})
@@ -446,6 +546,7 @@ func (s *codexRuntime) snapshotState() CodexState {
 		Permissions:    PermissionsLabel(s.cfg.ApprovalPolicy, s.cfg.SandboxMode),
 		Warnings:       warnings,
 		ActiveProcs:    activeProcs,
+		Sessions:       slices.Clone(s.sessions),
 	}
 }
 
@@ -562,6 +663,12 @@ func (s *codexRuntime) buildPromptSection() string {
 	if agentsText != "" {
 		b.WriteByte('\n')
 		b.WriteString(agentsText)
+		b.WriteByte('\n')
+	}
+
+	if pluginSkills := s.pluginSkillsSummary(); pluginSkills != "" {
+		b.WriteByte('\n')
+		b.WriteString(pluginSkills)
 		b.WriteByte('\n')
 	}
 
@@ -938,6 +1045,22 @@ func (s *codexRuntime) cmdSkills(ctx sdk.Context) error {
 		}
 	}
 
+	// Include skills discovered inside installed Codex plugins.
+	for _, p := range s.discoverPlugins() {
+		for _, sk := range p.Skills {
+			key := p.Name + "/" + sk.Name
+			if seen[key] || seen[sk.Name] {
+				continue
+			}
+			seen[key] = true
+			if sk.Description != "" {
+				lines = append(lines, fmt.Sprintf("  - %s: %s [plugin: %s] (%s)", sk.Name, sk.Description, p.Name, sk.Path))
+			} else {
+				lines = append(lines, fmt.Sprintf("  - %s [plugin: %s] (%s)", sk.Name, p.Name, sk.Path))
+			}
+		}
+	}
+
 	if len(lines) == 0 {
 		return sendCommandOutput(ctx, "No skills discovered.")
 	}
@@ -1139,7 +1262,9 @@ func (s *codexRuntime) cmdClear(ctx sdk.Context) error {
 	}
 	s.mu.Lock()
 	s.plan = nil
+	s.linkedCodex = nil
 	s.mu.Unlock()
+	s.refreshSessions(ctx)
 	s.publishState(ctx)
 	return sendCommandOutput(ctx, "Started a fresh session.")
 }
@@ -1273,7 +1398,11 @@ func (s *codexRuntime) cmdHelp(ctx sdk.Context) error {
 		"  /ps                        List running exec_command background sessions",
 		"  /stop <id|all>             Terminate running exec_command session(s)",
 		"  /mcp                       Manage and inspect MCP servers (built-in)",
-		"  /skills                    List discovered skills",
+		"  /plugins                   List installed Codex plugins, skills, MCP servers, and commands",
+		"  /skills                    List discovered skills (including Codex plugin skills)",
+		"  /sessions                  List discovered Codex and PiG sessions + live write-back status",
+		"  /takeover [id|new]         Take over a Codex session (with write-back) or switch PiG session",
+		"  /resume [id|new]           Alias for /takeover",
 		"  /plan [toggle|on|off|clear] Toggle plan mode or show current plan steps",
 		"  /approvals <policy>         Set approval policy (untrusted|on-failure|on-request|never)",
 		"  /sandbox <mode>             Set sandbox mode (read-only|workspace-write|danger-full-access)",

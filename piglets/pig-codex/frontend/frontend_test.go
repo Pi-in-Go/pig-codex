@@ -1064,29 +1064,250 @@ func TestShiftTabPlanToggleAndLeftAgentsDrawer(t *testing.T) {
 		t.Fatalf("expected Plan mode (shift+tab) in footer, got:\n%s", basePlain)
 	}
 
-	// Left arrow on empty composer opens Agents Overview drawer.
+	// Left arrow on empty composer opens the left-split Command Center sidebar.
 	if !cs.HandleInput("\x1b[D") {
-		t.Fatalf("expected Left arrow on empty composer to open Agents drawer")
+		t.Fatalf("expected Left arrow on empty composer to open Command Center")
 	}
 	cs.mu.Lock()
-	agentsLines, _, _, _ := cs.renderFrameLocked(100, 28)
+	ccLines, _, _, showCursor := cs.renderFrameLocked(100, 28)
 	cs.mu.Unlock()
-	agentsPlain := tui.StripTerminalSequences(strings.Join(agentsLines, "\n"))
-	for _, want := range []string{"Agents", "PiG-Codex (gpt-6.1-sol high)", "● #1 go test ./... (running)", "○ #2 npm run build (idle)"} {
-		if !strings.Contains(agentsPlain, want) {
-			t.Errorf("expected Agents drawer to contain %q, got:\n%s", want, agentsPlain)
+	if showCursor {
+		t.Errorf("expected hardware cursor hidden in right pane while Command Center is focused")
+	}
+	ccPlain := tui.StripTerminalSequences(strings.Join(ccLines, "\n"))
+	for _, want := range []string{"Command Center", "by Project", "All 3", "Needs you 0", "Untitled task", "#1 go test", "#2 npm run build", "│", ">_ PiG-Codex"} {
+		if !strings.Contains(ccPlain, want) {
+			t.Errorf("expected Command Center frame to contain %q, got:\n%s", want, ccPlain)
 		}
 	}
 
-	// Esc closes Agents drawer.
+	// Esc closes Command Center.
 	if !cs.HandleInput("\x1b") {
-		t.Fatalf("expected Esc to close Agents drawer")
+		t.Fatalf("expected Esc to close Command Center")
 	}
 	cs.mu.Lock()
 	closedLines, _, _, _ := cs.renderFrameLocked(100, 28)
 	cs.mu.Unlock()
-	if strings.Contains(tui.StripTerminalSequences(strings.Join(closedLines, "\n")), "#1 go test") {
-		t.Fatalf("expected Agents drawer closed after Esc")
+	if strings.Contains(tui.StripTerminalSequences(strings.Join(closedLines, "\n")), "Command Center") {
+		t.Fatalf("expected Command Center closed after Esc")
+	}
+}
+
+func TestCommandCenterSplitNavigationGroupingFilterAndTakeover(t *testing.T) {
+	var buf bytes.Buffer
+	var sent []string
+	sess, err := New().Open(fe.Env{
+		Out:     &buf,
+		Columns: 120,
+		Getenv: func(k string) string {
+			if k == "HOME" {
+				return "/Users/tester"
+			}
+			return ""
+		},
+		Send: func(text string) {
+			sent = append(sent, text)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	cs := sess.(*codexSession)
+	t.Cleanup(func() { _ = cs.Close() })
+	cs.mu.Lock()
+	cs.cols = 120
+	cs.rows = 36
+	cs.mu.Unlock()
+
+	state := CodexState{
+		Model:   "gpt-6.1-sol",
+		Effort:  "medium",
+		Cwd:     "/Users/tester/PiG-launch-newer",
+		Version: "0.1.0",
+		Sessions: []SessionSummary{
+			{
+				ID:     "pig-active-1",
+				Source: "pig",
+				Title:  "Active PiG task",
+				Cwd:    "/Users/tester",
+				Status: "ready",
+				Active: true,
+			},
+			{
+				ID:        "codex-rollout-42",
+				Source:    "codex",
+				Title:     "Fix auth regression",
+				Cwd:       "/Users/tester",
+				Status:    "needs_you",
+				CodexPath: "/Users/tester/.codex/sessions/2026/12/04/rollout-42.jsonl",
+			},
+			{
+				ID:        "linked-99",
+				Source:    "linked",
+				Title:     "Refactor sidebar",
+				Cwd:       "/Users/tester/PiG-launch-newer",
+				Status:    "working",
+				CodexPath: "/Users/tester/.codex/sessions/2026/12/04/rollout-99.jsonl",
+				PigPath:   "/Users/tester/.pig/sessions/linked-99.jsonl",
+			},
+		},
+	}
+	rawJSON, _ := json.Marshal(state)
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "", Sendable: true}},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 1, Node: fe.Footer{
+				ExtensionStatuses: []string{"codex-state:" + string(rawJSON)},
+			}},
+		},
+	})
+
+	// Open Command Center via Left arrow on empty composer.
+	if !cs.HandleInput("\x1b[D") {
+		t.Fatalf("expected Left arrow to open Command Center")
+	}
+
+	cs.mu.Lock()
+	lines, _, _, showCursor := cs.renderFrameLocked(120, 36)
+	cs.mu.Unlock()
+	if showCursor {
+		t.Errorf("expected cursor hidden while Command Center is open")
+	}
+	raw := strings.Join(lines, "\n")
+	plain := tui.StripTerminalSequences(raw)
+	for _, want := range []string{
+		"Command Center",
+		"by Project",
+		"All 3",
+		"Needs you 1",
+		"~  2",
+		"~/PiG-launch-newer  1",
+		"Active PiG task",
+		"Fix auth regression",
+		"Needs input · codex",
+		"Refactor sidebar",
+		"Working · linked",
+		"│",
+		">_ PiG-Codex (v0.1.0)",
+		"? help · esc back",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("expected 120x36 Command Center split frame to contain %q, got:\n%s", want, plain)
+		}
+	}
+	if !strings.Contains(raw, ccSelBgDark) {
+		t.Errorf("expected dark blue selection bar SGR %q in rendered frame", ccSelBgDark)
+	}
+	if !strings.Contains(raw, ccSelFgNavyBold) {
+		t.Errorf("expected dark navy bold selection fg SGR %q in rendered frame", ccSelFgNavyBold)
+	}
+
+	// Cycle grouping with 'g' -> Status -> Directory -> Project.
+	if !cs.HandleInput("g") {
+		t.Fatalf("expected 'g' to cycle grouping")
+	}
+	cs.mu.Lock()
+	statusGroupLines, _, _, _ := cs.renderFrameLocked(120, 36)
+	cs.mu.Unlock()
+	if !strings.Contains(tui.StripTerminalSequences(strings.Join(statusGroupLines, "\n")), "by Status") {
+		t.Errorf("expected 'by Status' after pressing g")
+	}
+	_ = cs.HandleInput("g")
+	cs.mu.Lock()
+	dirGroupLines, _, _, _ := cs.renderFrameLocked(120, 36)
+	cs.mu.Unlock()
+	if !strings.Contains(tui.StripTerminalSequences(strings.Join(dirGroupLines, "\n")), "by Directory") {
+		t.Errorf("expected 'by Directory' after second g")
+	}
+	_ = cs.HandleInput("g") // back to Project
+
+	// Cycle filter with Tab -> Needs you (only codex-rollout-42).
+	if !cs.HandleInput("\t") {
+		t.Fatalf("expected Tab to cycle filter")
+	}
+	cs.mu.Lock()
+	filteredLines, _, _, _ := cs.renderFrameLocked(120, 36)
+	cs.mu.Unlock()
+	filteredPlain := tui.StripTerminalSequences(strings.Join(filteredLines, "\n"))
+	if !strings.Contains(filteredPlain, "Fix auth regression") || strings.Contains(filteredPlain, "Refactor sidebar") {
+		t.Errorf("expected Needs you filter to show only needs_you session, got:\n%s", filteredPlain)
+	}
+	// Shift+Tab returns to All.
+	_ = cs.HandleInput("\x1b[Z")
+
+	// Navigate down to codex-rollout-42 and press Enter to dispatch /takeover.
+	if !cs.HandleInput("\x1b[B") {
+		t.Fatalf("expected Down arrow to move selection")
+	}
+	if !cs.HandleInput("\r") {
+		t.Fatalf("expected Enter to trigger takeover")
+	}
+	if len(sent) != 1 || sent[0] != "/takeover codex-rollout-42" {
+		t.Fatalf("expected Send('/takeover codex-rollout-42'), got %v", sent)
+	}
+
+	// Re-open with Ctrl+x a and close with Right arrow.
+	if !cs.HandleInput("\x18") || !cs.HandleInput("a") {
+		t.Fatalf("expected Ctrl+x a to open Command Center")
+	}
+	cs.mu.Lock()
+	reopened := cs.agentsOpen
+	cs.mu.Unlock()
+	if !reopened {
+		t.Fatalf("expected Command Center open after Ctrl+x a")
+	}
+	if !cs.HandleInput("\x1b[C") {
+		t.Fatalf("expected Right arrow to close Command Center")
+	}
+	cs.mu.Lock()
+	closedAfterRight := !cs.agentsOpen
+	cs.mu.Unlock()
+	if !closedAfterRight {
+		t.Fatalf("expected Command Center closed after Right arrow")
+	}
+}
+
+func TestCommandCenterNarrowFullscreenFallback(t *testing.T) {
+	cs, _ := openTestSession(t, 72, 24, map[string]string{"HOME": "/Users/tester"})
+	state := CodexState{
+		Model:   "gpt-6.1-sol",
+		Version: "0.1.0",
+		Cwd:     "/Users/tester",
+		Sessions: []SessionSummary{
+			{ID: "s1", Source: "codex", Title: "Narrow session", Cwd: "/Users/tester", Status: "ready", Active: true},
+		},
+	}
+	rawJSON, _ := json.Marshal(state)
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "", Sendable: true}},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 1, Node: fe.Footer{
+				ExtensionStatuses: []string{"codex-state:" + string(rawJSON)},
+			}},
+		},
+	})
+
+	if !cs.HandleInput("\x1b[D") {
+		t.Fatalf("expected Left arrow to open Command Center")
+	}
+	cs.mu.Lock()
+	lines, _, _, showCursor := cs.renderFrameLocked(72, 24)
+	cs.mu.Unlock()
+	if showCursor {
+		t.Errorf("expected cursor hidden in narrow fullscreen Command Center")
+	}
+	plain := tui.StripTerminalSequences(strings.Join(lines, "\n"))
+	if !strings.Contains(plain, "Command Center") || !strings.Contains(plain, "Narrow session") {
+		t.Fatalf("expected narrow fullscreen Command Center content, got:\n%s", plain)
+	}
+	// At cols < 86, right pane and vertical split divider must NOT be rendered.
+	if strings.Contains(plain, "│") || strings.Contains(plain, ">_ PiG-Codex") {
+		t.Errorf("expected fullscreen Command Center without split divider or right pane at 72 cols, got:\n%s", plain)
+	}
+	for i, l := range lines {
+		if w := tui.VisibleWidth(l); w > 72 {
+			t.Errorf("narrow line %d width %d > 72: %q", i, w, tui.StripTerminalSequences(l))
+		}
 	}
 }
 

@@ -34,25 +34,41 @@ type ProcSummary struct {
 	Running bool   `json:"running"`
 }
 
+// SessionSummary describes a Codex, PiG, or linked session shown in the Command Center sidebar.
+type SessionSummary struct {
+	ID        string `json:"id"`
+	Source    string `json:"source"`              // "codex" | "pig" | "linked"
+	Title     string `json:"title"`               // session title or "Untitled task"
+	Cwd       string `json:"cwd"`                 // absolute working directory
+	Status    string `json:"status"`              // "ready" | "working" | "needs_you" | "inactive"
+	Active    bool   `json:"active,omitempty"`    // currently loaded session
+	UpdatedAt string `json:"updatedAt,omitempty"` // RFC3339
+	Path      string `json:"path,omitempty"`      // primary file path (Codex rollout or PiG session)
+	CodexPath string `json:"codexPath,omitempty"` // linked Codex rollout path (for live write-back)
+	PigPath   string `json:"pigPath,omitempty"`   // linked PiG session path
+	GitBranch string `json:"gitBranch,omitempty"`
+}
+
 // CodexState is the JSON snapshot published by the pig-codex extension
 // through Footer.ExtensionStatuses with the "codex-state:" prefix.
 type CodexState struct {
-	Model          string        `json:"model"`
-	Effort         string        `json:"effort"`
-	ApprovalPolicy string        `json:"approvalPolicy"`
-	SandboxMode    string        `json:"sandboxMode"`
-	PlanMode       bool          `json:"planMode"`
-	Plan           []PlanStep    `json:"plan"`
-	Profile        string        `json:"profile"`
-	Cwd            string        `json:"cwd"`
-	GitBranch      string        `json:"gitBranch"`
-	GitDirty       bool          `json:"gitDirty"`
-	Statusline     []string      `json:"statusline"`
-	Version        string        `json:"version"`
-	CodexHome      string        `json:"codexHome"`
-	Permissions    string        `json:"permissions"`
-	Warnings       []string      `json:"warnings,omitempty"`
-	ActiveProcs    []ProcSummary `json:"activeProcs,omitempty"`
+	Model          string           `json:"model"`
+	Effort         string           `json:"effort"`
+	ApprovalPolicy string           `json:"approvalPolicy"`
+	SandboxMode    string           `json:"sandboxMode"`
+	PlanMode       bool             `json:"planMode"`
+	Plan           []PlanStep       `json:"plan"`
+	Profile        string           `json:"profile"`
+	Cwd            string           `json:"cwd"`
+	GitBranch      string           `json:"gitBranch"`
+	GitDirty       bool             `json:"gitDirty"`
+	Statusline     []string         `json:"statusline"`
+	Version        string           `json:"version"`
+	CodexHome      string           `json:"codexHome"`
+	Permissions    string           `json:"permissions"`
+	Warnings       []string         `json:"warnings,omitempty"`
+	ActiveProcs    []ProcSummary    `json:"activeProcs,omitempty"`
+	Sessions       []SessionSummary `json:"sessions,omitempty"`
 }
 
 // Frontend is the factory symbol discovered by PiG's fused Piglet builder.
@@ -169,6 +185,12 @@ type codexSession struct {
 	shortcutsOpen bool
 	warningsOpen  bool
 	agentsOpen    bool
+	ccSelected    int
+	ccScroll      int
+	ccFilter      ccFilter
+	ccGroupBy     ccGroupBy
+	ccHelpOpen    bool
+	ctrlXPrefix   bool
 	warningIndex  int
 	spinnerTick   int
 	workingSince  time.Time
@@ -548,12 +570,33 @@ func (s *codexSession) HandleInput(data string) bool {
 			return false
 		}
 
+		// Handle Ctrl+X chord prefix (Ctrl+x a opens Command Center).
+		if s.ctrlXPrefix {
+			s.ctrlXPrefix = false
+			if isRuneKey(data, "a") {
+				s.agentsOpen = !s.agentsOpen
+				if s.agentsOpen {
+					s.shortcutsOpen = false
+					s.warningsOpen = false
+					s.ccHelpOpen = false
+					s.initCommandCenterSelectionLocked()
+				}
+				s.paintLocked()
+				return true
+			}
+		}
+		if tui.MatchesKey(data, tui.Key.Ctrl("x")) {
+			s.ctrlXPrefix = true
+			return true
+		}
+
 		// Handle F2 warnings drawer toggle anytime (outside capturing overlays/selectors).
 		if isF2Key(data) {
 			s.warningsOpen = !s.warningsOpen
 			if s.warningsOpen {
 				s.shortcutsOpen = false
 				s.agentsOpen = false
+				s.ccHelpOpen = false
 				warns := s.activeWarningsLocked()
 				if s.warningIndex >= len(warns) {
 					s.warningIndex = 0
@@ -592,13 +635,11 @@ func (s *codexSession) HandleInput(data string) bool {
 			}
 		}
 
-		// Handle keys while the agents overview drawer is open.
+		// Handle keys while the Command Center sidebar is open and focused.
 		if s.agentsOpen {
-			if isEscapeKey(data) || isLeftKey(data) {
-				s.agentsOpen = false
-				s.paintLocked()
-				return true
-			}
+			var ccHandled bool
+			ccHandled, sendCmd, sendFn = s.handleCommandCenterInputLocked(data)
+			return ccHandled
 		}
 
 		// Handle keys while the shortcuts drawer is open.
@@ -619,13 +660,13 @@ func (s *codexSession) HandleInput(data string) bool {
 			return true
 		}
 
-		// Pressing '←' on an empty composer toggles the agents overview drawer.
+		// Pressing '←' on an empty composer opens the Command Center sidebar.
 		if isLeftKey(data) && s.isComposerEmptyLocked() {
-			s.agentsOpen = !s.agentsOpen
-			if s.agentsOpen {
-				s.shortcutsOpen = false
-				s.warningsOpen = false
-			}
+			s.agentsOpen = true
+			s.shortcutsOpen = false
+			s.warningsOpen = false
+			s.ccHelpOpen = false
+			s.initCommandCenterSelectionLocked()
 			s.paintLocked()
 			return true
 		}
@@ -713,6 +754,32 @@ func isRightKey(data string) bool {
 
 func isShiftTabKey(data string) bool {
 	return data == "\x1b[Z" || tui.MatchesKey(data, "shift+tab") || tui.MatchesKey(data, tui.Key.Shift("tab"))
+}
+
+func isTabKey(data string) bool {
+	return data == "\t" || tui.MatchesKey(data, "tab") || tui.MatchesKey(data, tui.Key.Tab)
+}
+
+func isUpKey(data string) bool {
+	return tui.MatchesKey(data, "up") || tui.MatchesKey(data, tui.Key.Up)
+}
+
+func isDownKey(data string) bool {
+	return tui.MatchesKey(data, "down") || tui.MatchesKey(data, tui.Key.Down)
+}
+
+func isEnterKey(data string) bool {
+	return data == "\r" || data == "\n" || tui.MatchesKey(data, "enter") || tui.MatchesKey(data, tui.Key.Enter)
+}
+
+func isRuneKey(data, want string) bool {
+	if strings.EqualFold(data, want) {
+		return true
+	}
+	if ch, ok := tui.DecodePrintableKey(data); ok && strings.EqualFold(ch, want) {
+		return true
+	}
+	return false
 }
 
 func isKeepKey(data string) bool {

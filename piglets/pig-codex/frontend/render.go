@@ -277,6 +277,60 @@ func (s *codexSession) renderFrameLocked(cols, rows int) (lines []string, cursor
 		return out, 0, 0, false
 	}
 
+	var canvas []string
+	if s.agentsOpen {
+		if cols < commandCenterMinSplitCols {
+			// Narrow viewport (<86 cols): fullscreen Command Center.
+			canvas = s.renderCommandCenterLocked(cols, rows)
+			showCursor = false
+		} else {
+			// Wide viewport (>=86 cols): docked left-split Command Center + divider + live right pane.
+			leftW := commandCenterLeftWidth(cols)
+			rightW := cols - leftW - commandCenterGutterWidth
+			leftLines := s.renderCommandCenterLocked(leftW, rows)
+			rightLines, _, _, _ := s.renderMainPaneLocked(rightW, rows)
+			pal := s.paletteLocked()
+			divColor := ccDividerDark
+			if !pal.isDark {
+				divColor = ccDividerLight
+			}
+			divider := s.style(divColor, "│") + " "
+			canvas = make([]string, rows)
+			for r := range rows {
+				l := ""
+				if r < len(leftLines) {
+					l = leftLines[r]
+				}
+				l = padRight(clampLineWidth(l, leftW), leftW)
+				rr := ""
+				if r < len(rightLines) {
+					rr = rightLines[r]
+				}
+				rr = clampLineWidth(rr, rightW)
+				canvas[r] = l + ansiReset + divider + rr
+			}
+			// Command Center has focus: hide hardware cursor in the right-pane composer.
+			showCursor = false
+		}
+	} else {
+		canvas, cursorRow, cursorCol, showCursor = s.renderMainPaneLocked(cols, rows)
+	}
+
+	// Composite non-fullscreen overlays on top (using overlayCache for SIGWINCH retention).
+	overlays := s.effectiveOverlaysLocked()
+	if len(overlays) > 0 {
+		for _, ov := range overlays {
+			s.compositeOverlayLocked(canvas, ov, cols, rows)
+		}
+		if s.hasCapturingOverlayLocked() {
+			showCursor = false
+		}
+	}
+
+	return canvas, cursorRow, cursorCol, showCursor
+}
+
+func (s *codexSession) renderMainPaneLocked(cols, rows int) (lines []string, cursorRow, cursorCol int, showCursor bool) {
 	// Build bottom dock first so composer + statusline ALWAYS stay visible even at 18×5.
 	dockLines, dockCursorRow, dockCursorCol, dockShowCursor := s.renderDockLocked(cols, rows)
 
@@ -342,17 +396,6 @@ func (s *codexSession) renderFrameLocked(cols, rows int) (lines []string, cursor
 		cursorRow = len(mainView) + dockCursorRow
 		cursorCol = dockCursorCol
 		showCursor = cursorRow >= 0 && cursorRow < rows
-	}
-
-	// Composite non-fullscreen overlays on top (using overlayCache for SIGWINCH retention).
-	overlays := s.effectiveOverlaysLocked()
-	if len(overlays) > 0 {
-		for _, ov := range overlays {
-			s.compositeOverlayLocked(canvas, ov, cols, rows)
-		}
-		if s.hasCapturingOverlayLocked() {
-			showCursor = false
-		}
 	}
 
 	return canvas, cursorRow, cursorCol, showCursor
@@ -436,7 +479,7 @@ func (s *codexSession) renderMainTranscriptLocked(cols int) []string {
 }
 
 func (s *codexSession) shouldShowWatermarkLocked() bool {
-	if s.shortcutsOpen || s.warningsOpen || s.agentsOpen {
+	if s.shortcutsOpen || s.warningsOpen {
 		return false
 	}
 	if len(s.effectiveOverlaysLocked()) > 0 {
@@ -1210,15 +1253,9 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 	var prefix []string
 	remaining := rows - statusRows - len(primary)
 
-	// Interactive drawers above composer (Warnings via F2, Agents via ←, Shortcuts via ?).
+	// Interactive drawers above composer (Warnings via F2, Shortcuts via ?).
 	if s.warningsOpen && remaining >= 3 {
 		drawer := s.renderWarningsDrawerLocked(cols, min(remaining, 8))
-		if len(drawer) > 0 && len(drawer) <= remaining {
-			prefix = append(prefix, drawer...)
-			remaining -= len(drawer)
-		}
-	} else if s.agentsOpen && remaining >= 3 {
-		drawer := s.renderAgentsDrawerLocked(cols, min(remaining, 8))
 		if len(drawer) > 0 && len(drawer) <= remaining {
 			prefix = append(prefix, drawer...)
 			remaining -= len(drawer)
@@ -1478,7 +1515,7 @@ func (s *codexSession) renderShortcutsDrawerLocked(cols, maxRows int) []string {
 	entries := [][2]string{
 		{"Enter", "send prompt"},
 		{"Shift+Tab", "toggle plan mode"},
-		{"←", "agents & background processes overview"},
+		{"← / Ctrl+X a", "toggle Command Center sidebar"},
 		{"Ctrl+T / Ctrl+O", "expand / collapse tool output"},
 		{"Ctrl+P", "collapse / expand plan card"},
 		{"PgUp / PgDn", "scroll transcript (End jumps to bottom)"},
@@ -1495,49 +1532,6 @@ func (s *codexSession) renderShortcutsDrawerLocked(cols, maxRows int) []string {
 		keyCol := fmt.Sprintf("  %-18s", e[0])
 		desc := tui.TruncateToWidth(e[1], max(4, cols-tui.VisibleWidth(keyCol)-1), "…", false)
 		out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, pal.fgPrimary+ansiBold, keyCol, pal.fgMuted, desc))
-	}
-	out = append(out, s.renderShadedEmptyRow(cols, pal.bgDrawer))
-	return out
-}
-
-func (s *codexSession) renderAgentsDrawerLocked(cols, maxRows int) []string {
-	if maxRows < 3 {
-		return nil
-	}
-	pal := s.paletteLocked()
-	out := make([]string, 0, min(maxRows, 8))
-	out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, pal.fgAccent+ansiBold, "  Agents", ansiDim+pal.fgMuted, "  (← or Esc to close)"))
-
-	// Primary active PiG-Codex session row.
-	model := s.effectiveModelLocked()
-	effort := s.effectiveEffortLocked()
-	sessionBullet := "○ "
-	sessionBulletStyle := pal.fgMuted
-	sessionStatus := "idle"
-	if s.hasWorkingLocked() {
-		sessionBullet = "● "
-		sessionBulletStyle = pal.fgSuccess + ansiBold
-		sessionStatus = "active"
-	}
-	sessionLabel := fmt.Sprintf("PiG-Codex (%s %s) · %s", model, effort, sessionStatus)
-	out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, sessionBulletStyle, "  "+sessionBullet, pal.fgPrimary, tui.TruncateToWidth(sessionLabel, max(4, cols-5), "…", false)))
-
-	// Background processes from CodexState.ActiveProcs.
-	maxProcs := max(0, maxRows-3)
-	for i, proc := range s.codexState.ActiveProcs {
-		if i >= maxProcs {
-			break
-		}
-		bGlyph := "○ "
-		bStyle := pal.fgMuted
-		stateLabel := "idle"
-		if proc.Running {
-			bGlyph = "● "
-			bStyle = pal.fgSuccess + ansiBold
-			stateLabel = "running"
-		}
-		desc := fmt.Sprintf("#%d %s (%s)", proc.ID, oneLine(proc.Command), stateLabel)
-		out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, bStyle, "  "+bGlyph, pal.fgSubtle, tui.TruncateToWidth(desc, max(4, cols-5), "…", false)))
 	}
 	out = append(out, s.renderShadedEmptyRow(cols, pal.bgDrawer))
 	return out
