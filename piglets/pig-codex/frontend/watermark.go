@@ -111,39 +111,171 @@ func normalizeVec3(x, y, z float64) (float64, float64, float64) {
 	return x / l, y / l, z / l
 }
 
-// pigSample holds analytical SDF hit + 3D surface normal for a subpixel dot.
-type pigSample struct {
-	hit        bool
-	nx, ny, nz float64
-	isSnout    bool
+// canonicalPigMascot is PiG's exact 16x14 pixel-art mascot head (from coding/piglogin/art.go):
+//
+//	'.' = transparent background
+//	'O' = outer dark border (crisp 1px silhouette frame)
+//	'P' = body
+//	'p' = highlight above eyes
+//	'e' = inner ears
+//	'W' = eye whites (brightest)
+//	'K' = pupils & nostrils (0-dot negative-space cutouts so the face reads unmistakably!)
+//	's' = snout
+//	'b' = cheek blush
+var canonicalPigMascot = [14]string{
+	"................",
+	"...OOOO..OOOO...",
+	"...OeeO..OeeO...",
+	"..OeePPPPPPeeO..",
+	".OPPPpPPPPpPPPO.",
+	".OPPWWPPPPWWPPO.",
+	".OPPWKPPPPKWPPO.",
+	".OPbbPssssPbbPO.",
+	".OPPPsKssKsPPPO.",
+	".OPPPPssssPPPPO.",
+	".OPPPPPPPPPPPPO.",
+	"..OPPPPPPPPPPO..",
+	"...OOOOOOOOOO...",
+	"................",
 }
 
-// sdEllipseApprox computes a smooth signed distance approximation to an ellipse
-// centered at (0,0) with semi-axes (rx, ry). Negative inside, positive outside.
-func sdEllipseApprox(x, y, rx, ry float64) float64 {
-	nx := x / rx
-	ny := y / ry
-	k0 := math.Sqrt(nx*nx + ny*ny)
-	if k0 < 1e-9 {
-		return -min(rx, ry)
-	}
-	gx := x / (rx * rx)
-	gy := y / (ry * ry)
-	k1 := math.Sqrt(gx*gx + gy*gy)
-	if k1 < 1e-9 {
-		return -min(rx, ry)
-	}
-	return k0 * (k0 - 1.0) / k1
+// pigFeature classifies each pixel of the 16x14 PiG mascot (or custom Frame.Mark)
+// into crisp braille dot-rendering roles so the exact PiG face stays unmistakable
+// at Codex's subtle watermark opacity.
+type pigFeature uint8
+
+const (
+	featEmpty     pigFeature = iota // transparent or negative-space cutout (0 dots)
+	featOutline                     // dark outer border 'O' (subtle crisp frame)
+	featBody                        // main head 'P'
+	featEar                         // inner ear 'e'
+	featSnout                       // snout 's' (slightly raised & distinct tone)
+	featBlush                       // cheek blush 'b'
+	featHighlight                   // brow highlight 'p'
+	featEyeWhite                    // eye white 'W' (brightest accent)
+)
+
+type pigGrid struct {
+	width, height int
+	cells         []pigFeature
 }
 
-// sdRoundedEar evaluates a sculpted rounded triangular/floppy pig ear SDF
-// in local coordinates centered on the ear.
-func sdRoundedEar(x, y float64) float64 {
-	// Taper top narrower than base for an authentic perky/rounded pig ear silhouette.
-	t := clamp01((y + 0.34) / 0.68)
-	rx := 0.14 + 0.12*t
-	ry := 0.31
-	return sdEllipseApprox(x, y, rx, ry)
+func (g *pigGrid) at(x, y int) pigFeature {
+	if x < 0 || y < 0 || x >= g.width || y >= g.height {
+		return featEmpty
+	}
+	return g.cells[y*g.width+x]
+}
+
+// buildCanonicalPigGrid constructs the 16x14 grid from PiG's canonical sprite.
+func buildCanonicalPigGrid() pigGrid {
+	g := pigGrid{
+		width:  16,
+		height: 14,
+		cells:  make([]pigFeature, 16*14),
+	}
+	for y, row := range canonicalPigMascot {
+		for x := 0; x < len(row) && x < 16; x++ {
+			var f pigFeature
+			switch row[x] {
+			case 'O':
+				f = featOutline
+			case 'P':
+				f = featBody
+			case 'e':
+				f = featEar
+			case 's':
+				f = featSnout
+			case 'b':
+				f = featBlush
+			case 'p':
+				f = featHighlight
+			case 'W':
+				f = featEyeWhite
+			case 'K', '.':
+				// Pupils and nostrils ('K') are true 0-dot negative-space cutouts!
+				f = featEmpty
+			}
+			g.cells[y*16+x] = f
+		}
+	}
+	return g
+}
+
+// buildMarkPigGrid converts a runtime Frame.Mark (which carries the user's active
+// /sprite pixel grid) into pigFeature classifications while preserving negative-space
+// pupils/nostrils and crisp silhouette contrast.
+func (s *codexSession) activePigGridLocked() pigGrid {
+	if s.mark == nil || s.mark.Width != 16 || s.mark.Height != 14 || len(s.mark.Pixels) == 0 {
+		return buildCanonicalPigGrid()
+	}
+	// Check whether the active Frame.Mark matches the canonical 16x14 pig head silhouette;
+	// if so, classify using canonical features for maximum crispness, while also honoring
+	// any custom /sprite dark cutouts (pupils/nostrils/visors) and bright eye whites.
+	g := pigGrid{
+		width:  s.mark.Width,
+		height: s.mark.Height,
+		cells:  make([]pigFeature, s.mark.Width*s.mark.Height),
+	}
+	// First record pixel occupancy and luminance.
+	present := make([]bool, g.width*g.height)
+	luma := make([]float64, g.width*g.height)
+	for _, px := range s.mark.Pixels {
+		if px.X < 0 || px.Y < 0 || px.X >= g.width || px.Y >= g.height {
+			continue
+		}
+		idx := px.Y*g.width + px.X
+		present[idx] = true
+		if c, ok := parseHexRGB(px.Color); ok {
+			luma[idx] = (0.2126*float64(c.r) + 0.7152*float64(c.g) + 0.0722*float64(c.b)) / 255.0
+		} else {
+			luma[idx] = 0.5
+		}
+	}
+	isBoundary := func(x, y int) bool {
+		for _, d := range [4][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
+			nx, ny := x+d[0], y+d[1]
+			if nx < 0 || ny < 0 || nx >= g.width || ny >= g.height || !present[ny*g.width+nx] {
+				return true
+			}
+		}
+		return false
+	}
+	for y := 0; y < g.height; y++ {
+		for x := 0; x < g.width; x++ {
+			idx := y*g.width + x
+			if !present[idx] {
+				continue
+			}
+			lum := luma[idx]
+			switch {
+			case lum < 0.16 && !isBoundary(x, y):
+				// Interior dark pixels (pupils, nostrils, mouth) -> 0-dot negative space!
+				g.cells[idx] = featEmpty
+			case lum < 0.16:
+				// Outer dark pixel border -> subtle outline frame
+				g.cells[idx] = featOutline
+			case lum > 0.88:
+				// Eye whites / bright highlights
+				g.cells[idx] = featEyeWhite
+			default:
+				// Use canonical feature hint when coordinates match canonical snout/blush/ears/highlight.
+				switch canonicalPigMascot[y][x] {
+				case 's':
+					g.cells[idx] = featSnout
+				case 'b':
+					g.cells[idx] = featBlush
+				case 'e':
+					g.cells[idx] = featEar
+				case 'p':
+					g.cells[idx] = featHighlight
+				default:
+					g.cells[idx] = featBody
+				}
+			}
+		}
+	}
+	return g
 }
 
 func clamp01(v float64) float64 {
@@ -156,110 +288,6 @@ func clamp01(v float64) float64 {
 	return v
 }
 
-// samplePigEmblem evaluates the studio-grade 3D SDF PiG head emblem at
-// normalized coordinates u, v in [0, 1] with aspect-balanced domain [-1, 1]^2.
-// Clean negative-space cutouts (eyes, 2-subpixel snout groove, nostrils, inner-ear hollows)
-// return hit=false (0 dots) so the silhouette reads crisp at braille subpixel resolution.
-func samplePigEmblem(u, v, dotStep float64) pigSample {
-	// Map [0,1]^2 to centered coordinates.
-	x := (u - 0.50) * 2.0
-	y := (v - 0.53) * 2.0
-
-	// 1. Raised 3D oval snout in lower-center (evaluated first for priority + groove cutout).
-	snoutCx, snoutCy := 0.0, 0.19
-	snoutRx, snoutRy := 0.35, 0.24
-	sx := x - snoutCx
-	sy := y - snoutCy
-	dSnout := sdEllipseApprox(sx, sy, snoutRx, snoutRy)
-
-	// 2-subpixel negative-space groove separating raised snout from cheeks/face.
-	grooveW := max(0.055, dotStep*2.1)
-	if dSnout > 0 && dSnout < grooveW {
-		return pigSample{hit: false}
-	}
-
-	if dSnout <= 0 {
-		// Two crisp vertical-oval negative-space nostrils (0 dots).
-		for _, sign := range []float64{-1.0, 1.0} {
-			nx := sx - sign*0.125
-			ny := sy - 0.005
-			if sdEllipseApprox(nx, ny, 0.056, 0.102) <= 0 {
-				return pigSample{hit: false}
-			}
-		}
-		// Domed 3D normal on the raised snout.
-		qnX := sx / snoutRx
-		qnY := sy / snoutRy
-		r2 := min(0.94, qnX*qnX+qnY*qnY)
-		nz := math.Sqrt(max(0.06, 1.0-r2))
-		nx, ny, nz := normalizeVec3(qnX*0.85, qnY*0.85, nz)
-		return pigSample{hit: true, nx: nx, ny: ny, nz: nz, isSnout: true}
-	}
-
-	// 2. Sculpted rounded pig ears on top-left & top-right with negative-space inner-ear hollows.
-	earHit := false
-	var earNx, earNy, earNz float64
-	for _, sign := range []float64{-1.0, 1.0} {
-		// Mirror x to symmetric ear frame.
-		ex := x - sign*0.50
-		ey := y + 0.52
-		// Tilt ears outward by ~30 degrees.
-		const cosA = 0.8660254
-		sinA := 0.50 * sign
-		rx := ex*cosA - ey*sinA
-		ry := ex*sinA + ey*cosA
-
-		dEar := sdRoundedEar(rx, ry)
-		if dEar <= 0 {
-			// Inner-ear negative-space hollow cutout (clean 0-dot cavity).
-			dInner := sdRoundedEar((rx-sign*0.015)*1.58, (ry-0.02)*1.62)
-			if dInner <= 0 {
-				return pigSample{hit: false}
-			}
-			// Smooth curved ear dome normal.
-			qnX := clampRange(rx/0.24, -0.95, 0.95)
-			qnY := clampRange(ry/0.31, -0.95, 0.95)
-			r2 := min(0.92, qnX*qnX+qnY*qnY)
-			nz := math.Sqrt(max(0.08, 1.0-r2))
-			// Rotate normal back into world space.
-			wnx := qnX*cosA + qnY*sinA
-			wny := -qnX*sinA + qnY*cosA
-			earNx, earNy, earNz = normalizeVec3(wnx*0.75, wny*0.75, nz)
-			earHit = true
-			break
-		}
-	}
-
-	// 3. Chubby rounded pig head silhouette (wider lower cheeks via subtle y-modulated rx).
-	cheekFactor := 1.0 + 0.08*clampRange(y+0.15, -0.6, 0.7)
-	headRx := 0.71 * cheekFactor
-	headRy := 0.65
-	dHead := sdEllipseApprox(x, y, headRx, headRy)
-
-	if dHead <= 0 {
-		// Crisp negative-space eyes (two vertical ovals above the snout, 0 dots).
-		for _, sign := range []float64{-1.0, 1.0} {
-			ex := x - sign*0.265
-			ey := y + 0.165
-			if sdEllipseApprox(ex, ey, 0.068, 0.095) <= 0 {
-				return pigSample{hit: false}
-			}
-		}
-		// Smooth 3D dome normal for the head.
-		qnX := clampRange(x/headRx, -0.96, 0.96)
-		qnY := clampRange(y/headRy, -0.96, 0.96)
-		r2 := min(0.94, qnX*qnX+qnY*qnY)
-		nz := math.Sqrt(max(0.06, 1.0-r2))
-		nx, ny, nz := normalizeVec3(qnX*0.78, qnY*0.78, nz)
-		return pigSample{hit: true, nx: nx, ny: ny, nz: nz}
-	}
-
-	if earHit {
-		return pigSample{hit: true, nx: earNx, ny: earNy, nz: earNz}
-	}
-	return pigSample{hit: false}
-}
-
 func clampRange(v, lo, hi float64) float64 {
 	if v < lo {
 		return lo
@@ -270,85 +298,143 @@ func clampRange(v, lo, hi float64) float64 {
 	return v
 }
 
-// shadeStudioSurface computes Codex-style directional studio lighting for a surface normal
-// and blends it into the terminal background color (dark or light theme).
-func shadeStudioSurface(nx, ny, nz float64, isSnout bool, termBg rgbColor, isDark bool) rgbColor {
+// shadePigFeature computes subtle Codex-grade per-cell studio shading for a canonical
+// PiG sprite feature at normalized head coordinates (u, v) in [0, 1]^2.
+// Distinct luminance tiers keep the exact PiG pixel-art eyes, snout, blush, ears,
+// and outer silhouette immediately recognizable at subtle watermark opacity.
+func shadePigFeature(feat pigFeature, u, v float64, termBg rgbColor, isDark bool) rgbColor {
+	// Subtle dome normal over the head for soft directional studio lighting (top-left key).
+	qnX := clampRange((u-0.5)*1.7, -0.92, 0.92)
+	qnY := clampRange((v-0.5)*1.7, -0.92, 0.92)
+	r2 := min(0.90, qnX*qnX+qnY*qnY)
+	nz := math.Sqrt(max(0.10, 1.0-r2))
+	nx, ny, nz := normalizeVec3(qnX*0.65, qnY*0.65, nz)
+
 	ndotl := max(0.0, nx*keyLightX+ny*keyLightY+nz*keyLightZ)
 	fill := max(0.0, nx*fillLightX+ny*fillLightY+nz*fillLightZ)
 	rim := math.Pow(clamp01(1.0-nz), 2.0)
-	spec := math.Pow(max(0.0, nx*specHalfX+ny*specHalfY+nz*specHalfZ), 14.0)
 
-	// Layer studio tones: shadow -> fill -> key -> rim -> specular highlight.
-	c := blendRGB(studioShadow, studioFill, clamp01(0.30+0.65*fill))
-	keyMix := clamp01(ndotl*0.92 + boolBonus(isSnout, 0.12))
-	c = blendRGB(c, studioKey, keyMix)
-	c = blendRGB(c, studioRim, clamp01(rim*0.58))
-	c = blendRGB(c, studioHighlight, clamp01(spec*0.48))
+	// Base studio tone from Codex's lighting palette.
+	c := blendRGB(studioShadow, studioFill, clamp01(0.30+0.60*fill))
+	c = blendRGB(c, studioKey, clamp01(ndotl*0.80))
+	c = blendRGB(c, studioRim, clamp01(rim*0.40))
+
+	// Feature-specific opacity & tint multipliers so PiG's iconic pixel-art features
+	// (bright eye whites, darker snout & outer border, soft blush/ears) pop cleanly
+	// while keeping the overall mark at Codex's subtle watermark brightness.
+	var alpha float64
+	switch feat {
+	case featEyeWhite:
+		c = blendRGB(c, studioHighlight, 0.72)
+		alpha = 0.34
+	case featHighlight:
+		c = blendRGB(c, studioHighlight, 0.35)
+		alpha = 0.25
+	case featBlush:
+		c = blendRGB(c, studioRim, 0.45)
+		alpha = 0.24
+	case featBody:
+		alpha = 0.21
+	case featEar:
+		alpha = 0.19
+	case featSnout:
+		// Distinct slightly recessed/darker tone than body so the 4x3 pixel snout block reads clearly.
+		c = blendRGB(studioShadow, studioFill, 0.45)
+		alpha = 0.15
+	case featOutline:
+		// Crisp subtle outer silhouette frame.
+		c = studioShadow
+		alpha = 0.10
+	default:
+		return termBg
+	}
 
 	if isDark {
-		// Subtle 0.22 opacity blend over dark terminal bg (matches Codex rosette visibility).
-		return blendRGB(termBg, c, 0.22)
+		return blendRGB(termBg, c, alpha)
 	}
-	// On light terminals, invert luminance subtly into cool slate-blue at ~18% blend toward bg.
 	lightTone := rgbColor{
 		r: clampByte(255 - float64(c.r)*0.72),
 		g: clampByte(255 - float64(c.g)*0.68),
 		b: clampByte(255 - float64(c.b)*0.56),
 	}
-	return blendRGB(termBg, lightTone, 0.20)
+	return blendRGB(termBg, lightTone, alpha*0.92)
 }
 
-func boolBonus(cond bool, v float64) float64 {
-	if cond {
-		return v
-	}
-	return 0
-}
-
-// renderWatermarkLines renders the studio-grade 3D-shaded analytical SDF PiG head emblem
-// at full braille subpixel resolution (stageW*2 x stageH*4) with per-cell directional RGB lighting.
+// renderWatermarkLines renders PiG's canonical 16x14 pixel-art head (or active Frame.Mark)
+// at exact integer 4x4 braille subpixels per sprite pixel (stageW=32 cells, stageH=14 rows),
+// with 0-dot negative-space pupils & nostrils and subtle Codex studio per-cell RGB shading.
 func (s *codexSession) renderWatermarkLines(stageW, stageH int) []string {
-	if stageW < 8 || stageH < 4 {
+	if stageW < 16 || stageH < 7 {
 		return nil
 	}
-	dotW := stageW * 2
-	dotH := stageH * 4
-	dotStep := 2.0 / float64(min(dotW, dotH))
-
+	grid := s.activePigGridLocked()
 	pal := s.paletteLocked()
 	termBg := pal.termBg
 	isDark := pal.isDark
 
+	// Choose clean integer subpixel scale so every pixel of the 16x14 sprite maps
+	// crisply without blurry resampling or aspect distortion:
+	//   - Full size (stageW>=32, stageH>=14): 4x4 braille dots per sprite pixel -> 32x14 cells!
+	//   - Compact size (stageW>=16, stageH>=7): 2x2 braille dots per sprite pixel -> 16x7 cells!
+	subPerPx := 4
+	if stageW < grid.width*2 || stageH < grid.height {
+		subPerPx = 2
+	}
+	usedW := (grid.width * subPerPx) / 2
+	usedH := (grid.height * subPerPx) / 4
+	if usedW > stageW {
+		usedW = stageW
+	}
+	if usedH > stageH {
+		usedH = stageH
+	}
+	padLeft := (stageW - usedW) / 2
+	padTop := (stageH - usedH) / 2
+
 	lines := make([]string, stageH)
-	for cellY := range stageH {
+	for cellY := 0; cellY < usedH; cellY++ {
 		var row strings.Builder
 		row.Grow(stageW * 20)
+		if padLeft > 0 {
+			row.WriteString(strings.Repeat(" ", padLeft))
+		}
 		hasInk := false
 		var lastColor rgbColor
 		hasColor := false
 
-		for cellX := range stageW {
+		for cellX := 0; cellX < usedW; cellX++ {
 			var mask rune
-			var sumNx, sumNy, sumNz float64
-			litCount := 0
-			snoutCount := 0
+			bestFeat := featEmpty
 
 			for sy := range 4 {
-				py := cellY*4 + sy
-				v := (float64(py) + 0.5) / float64(dotH)
+				dotY := cellY*4 + sy
+				py := dotY / subPerPx
+				ly := dotY % subPerPx
 				for sx := range 2 {
-					px := cellX*2 + sx
-					u := (float64(px) + 0.5) / float64(dotW)
-					samp := samplePigEmblem(u, v, dotStep)
-					if samp.hit {
-						mask |= brailleBit[sy][sx]
-						sumNx += samp.nx
-						sumNy += samp.ny
-						sumNz += samp.nz
-						litCount++
-						if samp.isSnout {
-							snoutCount++
+					dotX := cellX*2 + sx
+					px := dotX / subPerPx
+					lx := dotX % subPerPx
+					feat := grid.at(px, py)
+					if feat == featEmpty {
+						continue
+					}
+					// Subtle 1-subpixel crisp separation around the snout block so the
+					// iconic PiG snout boundary reads razor-sharp even in monochrome.
+					if subPerPx == 4 && feat == featSnout {
+						if ly == 0 && grid.at(px, py-1) != featSnout && grid.at(px, py-1) != featEmpty {
+							continue
 						}
+					}
+					// Subtle 1-subpixel separation on the dark outer border 'O' so the
+					// pixelated PiG silhouette stays delicate like a watermark, not a heavy slab.
+					if subPerPx == 4 && feat == featOutline {
+						if (lx+ly)%2 == 1 {
+							continue
+						}
+					}
+					mask |= brailleBit[sy][sx]
+					if feat > bestFeat {
+						bestFeat = feat
 					}
 				}
 			}
@@ -356,8 +442,9 @@ func (s *codexSession) renderWatermarkLines(stageW, stageH int) []string {
 			if mask != 0 {
 				hasInk = true
 				if !s.noColor {
-					nx, ny, nz := normalizeVec3(sumNx, sumNy, sumNz)
-					cellRGB := shadeStudioSurface(nx, ny, nz, snoutCount*2 >= litCount, termBg, isDark)
+					u := (float64(cellX) + 0.5) / float64(usedW)
+					v := (float64(cellY) + 0.5) / float64(usedH)
+					cellRGB := shadePigFeature(bestFeat, u, v, termBg, isDark)
 					if !hasColor || cellRGB != lastColor {
 						row.WriteString(cellRGB.fgSGR())
 						lastColor = cellRGB
@@ -374,9 +461,7 @@ func (s *codexSession) renderWatermarkLines(stageW, stageH int) []string {
 			if hasColor && !s.noColor {
 				row.WriteString(ansiReset)
 			}
-			lines[cellY] = row.String()
-		} else {
-			lines[cellY] = ""
+			lines[padTop+cellY] = row.String()
 		}
 	}
 	return lines
@@ -385,19 +470,15 @@ func (s *codexSession) renderWatermarkLines(stageW, stageH int) []string {
 // watermarkStageRect returns the stage dimensions and placement inside mainBudget rows,
 // returning ok=false if the viewport is too small.
 func watermarkStageRect(cols, rows, headerRows, mainBudget int) (stageW, stageH, topRow, leftCol int, ok bool) {
-	stageW = min(cols-4, 34)
-	if stageW < 12 {
-		return 0, 0, 0, 0, false
-	}
-	stageH = stageW * 16 / 34
-	if stageH < 10 {
-		stageH = 10
-	}
-	if stageH > 16 {
-		stageH = 16
-	}
 	availableRows := mainBudget - headerRows
-	if availableRows < stageH+2 {
+	switch {
+	case cols >= 38 && availableRows >= 16:
+		// Exact 16x14 PiG pixel grid at 4x4 braille subpixels per pixel (32x14 cells).
+		stageW, stageH = 32, 14
+	case cols >= 22 && availableRows >= 9:
+		// Compact exact 16x14 PiG pixel grid at 2x2 braille subpixels per pixel (16x7 cells).
+		stageW, stageH = 16, 7
+	default:
 		return 0, 0, 0, 0, false
 	}
 	// Center against full screen, clamped inside [headerRows+1, mainBudget-stageH-1].
