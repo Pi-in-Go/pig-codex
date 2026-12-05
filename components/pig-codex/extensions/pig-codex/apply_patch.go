@@ -76,6 +76,33 @@ func (r PatchResult) Summary() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// HasChanges reports whether at least one file operation was applied.
+func (r PatchResult) HasChanges() bool {
+	return len(r.Added) > 0 || len(r.Updated) > 0 || len(r.Moved) > 0 || len(r.Deleted) > 0
+}
+
+// PartialSummary formats the files already applied before a mid-patch failure.
+func (r PatchResult) PartialSummary() string {
+	if !r.HasChanges() {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Partial changes already applied to workspace before failure:\n")
+	for _, p := range r.Added {
+		fmt.Fprintf(&b, "A %s\n", p)
+	}
+	for _, p := range r.Updated {
+		fmt.Fprintf(&b, "M %s\n", p)
+	}
+	for _, p := range r.Moved {
+		fmt.Fprintf(&b, "R %s\n", p)
+	}
+	for _, p := range r.Deleted {
+		fmt.Fprintf(&b, "D %s\n", p)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
 // ParsePatch parses OpenAI Codex's V4A apply_patch format (supporting lenient heredoc wrappers).
 func ParsePatch(input string) ([]PatchHunk, error) {
 	normalized := strings.ReplaceAll(input, "\r\n", "\n")

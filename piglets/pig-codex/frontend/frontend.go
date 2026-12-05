@@ -27,24 +27,32 @@ type PlanStep struct {
 	Status string `json:"status"`
 }
 
+// ProcSummary describes a background process tracked by the pig-codex extension.
+type ProcSummary struct {
+	ID      int    `json:"id"`
+	Command string `json:"command"`
+	Running bool   `json:"running"`
+}
+
 // CodexState is the JSON snapshot published by the pig-codex extension
 // through Footer.ExtensionStatuses with the "codex-state:" prefix.
 type CodexState struct {
-	Model          string     `json:"model"`
-	Effort         string     `json:"effort"`
-	ApprovalPolicy string     `json:"approvalPolicy"`
-	SandboxMode    string     `json:"sandboxMode"`
-	PlanMode       bool       `json:"planMode"`
-	Plan           []PlanStep `json:"plan"`
-	Profile        string     `json:"profile"`
-	Cwd            string     `json:"cwd"`
-	GitBranch      string     `json:"gitBranch"`
-	GitDirty       bool       `json:"gitDirty"`
-	Statusline     []string   `json:"statusline"`
-	Version        string     `json:"version"`
-	CodexHome      string     `json:"codexHome"`
-	Permissions    string     `json:"permissions"`
-	Warnings       []string   `json:"warnings,omitempty"`
+	Model          string        `json:"model"`
+	Effort         string        `json:"effort"`
+	ApprovalPolicy string        `json:"approvalPolicy"`
+	SandboxMode    string        `json:"sandboxMode"`
+	PlanMode       bool          `json:"planMode"`
+	Plan           []PlanStep    `json:"plan"`
+	Profile        string        `json:"profile"`
+	Cwd            string        `json:"cwd"`
+	GitBranch      string        `json:"gitBranch"`
+	GitDirty       bool          `json:"gitDirty"`
+	Statusline     []string      `json:"statusline"`
+	Version        string        `json:"version"`
+	CodexHome      string        `json:"codexHome"`
+	Permissions    string        `json:"permissions"`
+	Warnings       []string      `json:"warnings,omitempty"`
+	ActiveProcs    []ProcSummary `json:"activeProcs,omitempty"`
 }
 
 // Frontend is the factory symbol discovered by PiG's fused Piglet builder.
@@ -160,8 +168,10 @@ type codexSession struct {
 	planCollapsed bool
 	shortcutsOpen bool
 	warningsOpen  bool
+	agentsOpen    bool
 	warningIndex  int
 	spinnerTick   int
+	workingSince  time.Time
 	stopCh        chan struct{}
 	stopOnce      sync.Once
 	spinStopCh    chan struct{}
@@ -291,6 +301,12 @@ func (s *codexSession) Apply(frame fe.Frame) error {
 	}
 	if frame.Theme != nil {
 		t := *frame.Theme
+		if frame.Theme.Colors != nil {
+			t.Colors = make(map[string]string, len(frame.Theme.Colors))
+			for k, v := range frame.Theme.Colors {
+				t.Colors[k] = v
+			}
+		}
 		s.theme = &t
 	}
 	if frame.Mark != nil {
@@ -461,12 +477,19 @@ func (s *codexSession) hasWorkingLocked() bool {
 
 func (s *codexSession) syncSpinnerLocked() {
 	working := s.hasWorkingLocked()
+	if working {
+		if s.workingSince.IsZero() {
+			s.workingSince = time.Now()
+		}
+	} else {
+		s.workingSince = time.Time{}
+	}
 	if working && !s.spinRunning && !s.closed && !s.suspended {
 		stop := make(chan struct{})
 		s.spinStopCh = stop
 		s.spinRunning = true
 		go func() {
-			ticker := time.NewTicker(120 * time.Millisecond)
+			ticker := time.NewTicker(100 * time.Millisecond)
 			defer ticker.Stop()
 			for {
 				select {
@@ -477,6 +500,10 @@ func (s *codexSession) syncSpinnerLocked() {
 				case <-ticker.C:
 					s.mu.Lock()
 					if s.closed || s.suspended || !s.hasWorkingLocked() {
+						if s.spinStopCh == stop {
+							s.spinStopCh = nil
+							s.spinRunning = false
+						}
 						s.mu.Unlock()
 						return
 					}
@@ -502,127 +529,167 @@ func (s *codexSession) HandleInput(data string) bool {
 		return false
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.suspended {
-		return false
-	}
+	var sendCmd string
+	var sendFn func(string)
+	handled := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed || s.suspended {
+			return false
+		}
 
-	// Handle SGR mouse wheel scrolling (\x1b[<btn;x;yM or m).
-	if handled := s.handleMouseWheelLocked(data); handled {
-		return true
-	}
+		// Handle SGR mouse wheel scrolling (\x1b[<btn;x;yM or m).
+		if s.handleMouseWheelLocked(data) {
+			return true
+		}
 
-	// Do not steal keys when a capturing overlay, selector, or settings dialog owns focus.
-	if s.hasCapturingOverlayLocked() || s.hasActiveSelectorOrSettingsLocked() {
-		return false
-	}
-	// Handle F2 warnings drawer toggle anytime (outside capturing overlays/selectors).
-	if isF2Key(data) {
-		s.warningsOpen = !s.warningsOpen
+		// Do not steal keys when a capturing overlay, selector, or settings dialog owns focus.
+		if s.hasCapturingOverlayLocked() || s.hasActiveSelectorOrSettingsLocked() {
+			return false
+		}
+
+		// Handle F2 warnings drawer toggle anytime (outside capturing overlays/selectors).
+		if isF2Key(data) {
+			s.warningsOpen = !s.warningsOpen
+			if s.warningsOpen {
+				s.shortcutsOpen = false
+				s.agentsOpen = false
+				warns := s.activeWarningsLocked()
+				if s.warningIndex >= len(warns) {
+					s.warningIndex = 0
+				}
+			}
+			s.paintLocked()
+			return true
+		}
+
+		// Handle keys while the warnings drawer is open.
 		if s.warningsOpen {
-			s.shortcutsOpen = false
-			warns := s.activeWarningsLocked()
-			if s.warningIndex >= len(warns) {
+			switch {
+			case isEscapeKey(data):
+				if s.dismissedWarnings == nil {
+					s.dismissedWarnings = make(map[string]struct{})
+				}
+				for _, w := range s.activeWarningsLocked() {
+					s.dismissedWarnings[w] = struct{}{}
+				}
+				s.warningsOpen = false
 				s.warningIndex = 0
-			}
-		}
-		s.paintLocked()
-		return true
-	}
-
-	// Handle keys while the warnings drawer is open.
-	if s.warningsOpen {
-		switch {
-		case isEscapeKey(data):
-			if s.dismissedWarnings == nil {
-				s.dismissedWarnings = make(map[string]struct{})
-			}
-			for _, w := range s.activeWarningsLocked() {
-				s.dismissedWarnings[w] = struct{}{}
-			}
-			s.warningsOpen = false
-			s.warningIndex = 0
-			s.paintLocked()
-			return true
-		case tui.MatchesKey(data, tui.Key.Left):
-			if n := len(s.activeWarningsLocked()); n > 0 {
-				s.warningIndex = (s.warningIndex - 1 + n) % n
 				s.paintLocked()
+				return true
+			case isLeftKey(data):
+				if n := len(s.activeWarningsLocked()); n > 0 {
+					s.warningIndex = (s.warningIndex - 1 + n) % n
+					s.paintLocked()
+				}
+				return true
+			case isRightKey(data), isKeepKey(data):
+				if n := len(s.activeWarningsLocked()); n > 0 {
+					s.warningIndex = (s.warningIndex + 1) % n
+					s.paintLocked()
+				}
+				return true
 			}
-			return true
-		case tui.MatchesKey(data, tui.Key.Right):
-			if n := len(s.activeWarningsLocked()); n > 0 {
-				s.warningIndex = (s.warningIndex + 1) % n
+		}
+
+		// Handle keys while the agents overview drawer is open.
+		if s.agentsOpen {
+			if isEscapeKey(data) || isLeftKey(data) {
+				s.agentsOpen = false
 				s.paintLocked()
+				return true
 			}
-			return true
 		}
-	}
 
-	// Handle keys while the shortcuts drawer is open.
-	if s.shortcutsOpen {
-		if isEscapeKey(data) || isQuestionKey(data) {
-			s.shortcutsOpen = false
-			s.paintLocked()
-			return true
-		}
-	}
-
-	// Pressing '?' on an empty composer toggles the shortcuts drawer.
-	if isQuestionKey(data) && s.isComposerEmptyLocked() {
-		s.shortcutsOpen = !s.shortcutsOpen
+		// Handle keys while the shortcuts drawer is open.
 		if s.shortcutsOpen {
-			s.warningsOpen = false
+			if isEscapeKey(data) || isQuestionKey(data) {
+				s.shortcutsOpen = false
+				s.paintLocked()
+				return true
+			}
 		}
-		s.paintLocked()
-		return true
-	}
 
-	switch {
-	case tui.MatchesKey(data, tui.Key.Ctrl("t")), tui.MatchesKey(data, tui.Key.Ctrl("o")):
-		s.expandTools = !s.expandTools
-		s.paintLocked()
-		return true
-	case tui.MatchesKey(data, tui.Key.Ctrl("e")):
-		if !s.isComposerEmptyLocked() {
-			return false
+		// Shift+Tab cycles plan mode via /plan toggle when no overlay is open.
+		if isShiftTabKey(data) {
+			if s.env.Send != nil {
+				sendCmd = "/plan toggle"
+				sendFn = s.env.Send
+			}
+			return true
 		}
-		s.expandTools = !s.expandTools
-		s.paintLocked()
-		return true
-	case tui.MatchesKey(data, tui.Key.Ctrl("p")):
-		if !s.isComposerEmptyLocked() {
-			return false
-		}
-		if len(s.codexState.Plan) > 0 {
-			s.planCollapsed = !s.planCollapsed
+
+		// Pressing '←' on an empty composer toggles the agents overview drawer.
+		if isLeftKey(data) && s.isComposerEmptyLocked() {
+			s.agentsOpen = !s.agentsOpen
+			if s.agentsOpen {
+				s.shortcutsOpen = false
+				s.warningsOpen = false
+			}
 			s.paintLocked()
 			return true
 		}
-		return false
-	case tui.MatchesKey(data, tui.Key.PageUp), tui.MatchesKey(data, tui.Key.Shift("up")):
-		step := max(3, s.rows/3)
-		s.scrollOffset += step
-		s.paintLocked()
-		return true
-	case tui.MatchesKey(data, tui.Key.PageDown), tui.MatchesKey(data, tui.Key.Shift("down")):
-		if s.scrollOffset == 0 {
-			return false
-		}
-		step := max(3, s.rows/3)
-		s.scrollOffset = max(0, s.scrollOffset-step)
-		s.paintLocked()
-		return true
-	case tui.MatchesKey(data, tui.Key.End):
-		if s.scrollOffset > 0 {
-			s.scrollOffset = 0
+
+		// Pressing '?' on an empty composer toggles the shortcuts drawer.
+		if isQuestionKey(data) && s.isComposerEmptyLocked() {
+			s.shortcutsOpen = !s.shortcutsOpen
+			if s.shortcutsOpen {
+				s.warningsOpen = false
+				s.agentsOpen = false
+			}
 			s.paintLocked()
 			return true
 		}
+
+		switch {
+		case tui.MatchesKey(data, tui.Key.Ctrl("t")), tui.MatchesKey(data, tui.Key.Ctrl("o")):
+			s.expandTools = !s.expandTools
+			s.paintLocked()
+			return true
+		case tui.MatchesKey(data, tui.Key.Ctrl("e")):
+			if !s.isComposerEmptyLocked() {
+				return false
+			}
+			s.expandTools = !s.expandTools
+			s.paintLocked()
+			return true
+		case tui.MatchesKey(data, tui.Key.Ctrl("p")):
+			if !s.isComposerEmptyLocked() {
+				return false
+			}
+			if len(s.codexState.Plan) > 0 {
+				s.planCollapsed = !s.planCollapsed
+				s.paintLocked()
+				return true
+			}
+			return false
+		case tui.MatchesKey(data, tui.Key.PageUp), tui.MatchesKey(data, tui.Key.Shift("up")):
+			step := max(3, s.rows/3)
+			s.scrollOffset += step
+			s.paintLocked()
+			return true
+		case tui.MatchesKey(data, tui.Key.PageDown), tui.MatchesKey(data, tui.Key.Shift("down")):
+			if s.scrollOffset == 0 {
+				return false
+			}
+			step := max(3, s.rows/3)
+			s.scrollOffset = max(0, s.scrollOffset-step)
+			s.paintLocked()
+			return true
+		case tui.MatchesKey(data, tui.Key.End):
+			if s.scrollOffset > 0 {
+				s.scrollOffset = 0
+				s.paintLocked()
+				return true
+			}
+			return false
+		}
 		return false
+	}()
+	if sendFn != nil && sendCmd != "" {
+		sendFn(sendCmd)
 	}
-	return false
+	return handled
 }
 
 func isF2Key(data string) bool {
@@ -634,6 +701,28 @@ func isF2Key(data string) bool {
 
 func isEscapeKey(data string) bool {
 	return data == "\x1b" || tui.MatchesKey(data, tui.Key.Escape)
+}
+
+func isLeftKey(data string) bool {
+	return tui.MatchesKey(data, "left") || tui.MatchesKey(data, tui.Key.Left)
+}
+
+func isRightKey(data string) bool {
+	return tui.MatchesKey(data, "right") || tui.MatchesKey(data, tui.Key.Right)
+}
+
+func isShiftTabKey(data string) bool {
+	return data == "\x1b[Z" || tui.MatchesKey(data, "shift+tab") || tui.MatchesKey(data, tui.Key.Shift("tab"))
+}
+
+func isKeepKey(data string) bool {
+	if data == "k" || data == "K" {
+		return true
+	}
+	if ch, ok := tui.DecodePrintableKey(data); ok && (ch == "k" || ch == "K") {
+		return true
+	}
+	return false
 }
 
 func isQuestionKey(data string) bool {

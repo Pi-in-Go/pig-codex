@@ -94,6 +94,8 @@ type CodexConfig struct {
 	MCPServers                  map[string]MCPServerConfig `json:"mcp_servers,omitempty"`
 	AgentsFiles                 []string                   `json:"agents_files,omitempty"`
 	Layers                      []ConfigLayer              `json:"layers,omitempty"`
+	ModelExplicit               bool                       `json:"-"`
+	EffortExplicit              bool                       `json:"-"`
 	Warnings                    []string                   `json:"warnings,omitempty"`
 }
 
@@ -188,6 +190,7 @@ func LoadConfig(cwd, homeDir string) CodexConfig {
 		}
 	}
 
+	initialProfile := cfg.Profile
 	if cfg.Profile != "" {
 		if prof, ok := cfg.Profiles[cfg.Profile]; ok {
 			applyProfile(&cfg, prof)
@@ -196,13 +199,16 @@ func LoadConfig(cwd, homeDir string) CodexConfig {
 		}
 	}
 
-	applyPigJSONLayer(&cfg, "pig-owned", pigPath)
+	pigFile := applyPigJSONLayer(&cfg, "pig-owned", pigPath)
 
-	// Re-apply profile if Pig config selected a different profile.
-	if cfg.Profile != "" {
-		if prof, ok := cfg.Profiles[cfg.Profile]; ok {
-			// Pig explicit fields already won above; only fill gaps if needed.
-			_ = prof
+	// Re-apply profile if Pig config selected a different profile, keeping
+	// any explicit Pig-owned fields on top of the newly selected profile.
+	if pigFile.Profile != "" && pigFile.Profile != initialProfile {
+		if prof, ok := cfg.Profiles[pigFile.Profile]; ok {
+			applyProfile(&cfg, prof)
+			applyPigExplicitFields(&cfg, pigFile)
+		} else {
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("profile %q not found in config", pigFile.Profile))
 		}
 	}
 
@@ -467,11 +473,13 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string) {
 
 	if v, ok := doc.stringVal("model"); ok && v != "" {
 		cfg.Model = v
+		cfg.ModelExplicit = true
 		layer.Overrides["model"] = v
 	}
 	if v, ok := doc.stringVal("model_reasoning_effort"); ok {
 		if eff, valid := ParseReasoningEffort(v); valid {
 			cfg.Effort = eff
+			cfg.EffortExplicit = true
 			layer.Overrides["model_reasoning_effort"] = string(eff)
 		} else {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: invalid model_reasoning_effort %q", path, v))
@@ -586,9 +594,11 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string) {
 func applyProfile(cfg *CodexConfig, p ProfileConfig) {
 	if p.Model != "" {
 		cfg.Model = p.Model
+		cfg.ModelExplicit = true
 	}
 	if p.Effort != "" {
 		cfg.Effort = p.Effort
+		cfg.EffortExplicit = true
 	}
 	if p.ApprovalPolicy != "" {
 		cfg.ApprovalPolicy = p.ApprovalPolicy
@@ -601,7 +611,33 @@ func applyProfile(cfg *CodexConfig, p ProfileConfig) {
 	}
 }
 
-func applyPigJSONLayer(cfg *CodexConfig, name, path string) {
+func applyPigExplicitFields(cfg *CodexConfig, pf PigConfigFile) {
+	if pf.Model != "" {
+		cfg.Model = pf.Model
+		cfg.ModelExplicit = true
+	}
+	if pf.Effort != "" {
+		if eff, valid := ParseReasoningEffort(string(pf.Effort)); valid {
+			cfg.Effort = eff
+			cfg.EffortExplicit = true
+		}
+	}
+	if pf.ApprovalPolicy != "" {
+		if pol, valid := ParseApprovalPolicy(string(pf.ApprovalPolicy)); valid {
+			cfg.ApprovalPolicy = pol
+		}
+	}
+	if pf.SandboxMode != "" {
+		if sb, valid := ParseSandboxMode(string(pf.SandboxMode)); valid {
+			cfg.SandboxMode = sb
+		}
+	}
+	if len(pf.Statusline) > 0 {
+		cfg.Statusline = slices.Clone(pf.Statusline)
+	}
+}
+
+func applyPigJSONLayer(cfg *CodexConfig, name, path string) PigConfigFile {
 	layer := ConfigLayer{
 		Name:      name,
 		Path:      path,
@@ -615,7 +651,7 @@ func applyPigJSONLayer(cfg *CodexConfig, name, path string) {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: %v", path, err))
 		}
 		cfg.Layers = append(cfg.Layers, layer)
-		return
+		return PigConfigFile{}
 	}
 	layer.Exists = true
 	var pf PigConfigFile
@@ -623,15 +659,17 @@ func applyPigJSONLayer(cfg *CodexConfig, name, path string) {
 		layer.Warning = err.Error()
 		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: %v", path, err))
 		cfg.Layers = append(cfg.Layers, layer)
-		return
+		return PigConfigFile{}
 	}
 	if pf.Model != "" {
 		cfg.Model = pf.Model
+		cfg.ModelExplicit = true
 		layer.Overrides["model"] = pf.Model
 	}
 	if pf.Effort != "" {
 		if eff, valid := ParseReasoningEffort(string(pf.Effort)); valid {
 			cfg.Effort = eff
+			cfg.EffortExplicit = true
 			layer.Overrides["effort"] = string(eff)
 		}
 	}
@@ -656,6 +694,7 @@ func applyPigJSONLayer(cfg *CodexConfig, name, path string) {
 		layer.Overrides["statusline"] = pf.Statusline
 	}
 	cfg.Layers = append(cfg.Layers, layer)
+	return pf
 }
 
 func applyEnvOverrides(cfg *CodexConfig) {
@@ -667,12 +706,14 @@ func applyEnvOverrides(cfg *CodexConfig) {
 	}
 	if v := strings.TrimSpace(os.Getenv("PIG_CODEX_MODEL")); v != "" {
 		cfg.Model = v
+		cfg.ModelExplicit = true
 		layer.Exists = true
 		layer.Overrides["PIG_CODEX_MODEL"] = v
 	}
 	if v := strings.TrimSpace(os.Getenv("PIG_CODEX_EFFORT")); v != "" {
 		if eff, ok := ParseReasoningEffort(v); ok {
 			cfg.Effort = eff
+			cfg.EffortExplicit = true
 			layer.Exists = true
 			layer.Overrides["PIG_CODEX_EFFORT"] = string(eff)
 		}
@@ -863,8 +904,41 @@ func parseMinimalTOML(src string) (*tomlDoc, []string) {
 		}
 		valPart := strings.TrimSpace(trimmed[eq+1:])
 
-		// Handle multi-line arrays (`[` ... `]`).
-		if strings.HasPrefix(valPart, "[") && !isBalancedBrackets(valPart) {
+		// Handle multi-line triple-quoted strings ("""...""" or '''...''').
+		rawEq := findTopLevelChar(lines[i], '=')
+		rawAfterEq := ""
+		if rawEq >= 0 {
+			rawAfterEq = strings.TrimSpace(lines[i][rawEq+1:])
+		}
+		if strings.HasPrefix(rawAfterEq, `"""`) || strings.HasPrefix(rawAfterEq, `'''`) {
+			delim := rawAfterEq[:3]
+			rest := rawAfterEq[3:]
+			if closeIdx := findTripleQuoteClose(rest, delim); closeIdx >= 0 {
+				valPart = delim + rest[:closeIdx] + delim
+			} else {
+				var buf bytes.Buffer
+				buf.WriteString(delim)
+				buf.WriteString(rest)
+				closed := false
+				for i+1 < len(lines) {
+					i++
+					buf.WriteByte('\n')
+					if closeIdx := findTripleQuoteClose(lines[i], delim); closeIdx >= 0 {
+						buf.WriteString(lines[i][:closeIdx])
+						buf.WriteString(delim)
+						closed = true
+						break
+					}
+					buf.WriteString(lines[i])
+				}
+				if !closed {
+					warnings = append(warnings, fmt.Sprintf("line %d: unclosed multiline string", lineNo))
+					continue
+				}
+				valPart = buf.String()
+			}
+		} else if strings.HasPrefix(valPart, "[") && !isBalancedBrackets(valPart) {
+			// Handle multi-line arrays (`[` ... `]`).
 			var buf bytes.Buffer
 			buf.WriteString(valPart)
 			for i+1 < len(lines) && !isBalancedBrackets(buf.String()) {
@@ -994,12 +1068,28 @@ func parseTOMLValue(raw string) (any, error) {
 	}
 	switch s[0] {
 	case '"':
+		if strings.HasPrefix(s, `"""`) {
+			if len(s) < 6 || !strings.HasSuffix(s, `"""`) {
+				return nil, errors.New("unclosed multiline basic string")
+			}
+			body := s[3 : len(s)-3]
+			body = strings.TrimPrefix(body, "\n")
+			return unescapeTOMLBasicString(body), nil
+		}
 		u, err := strconv.Unquote(s)
 		if err != nil {
 			return nil, fmt.Errorf("invalid string literal: %w", err)
 		}
 		return u, nil
 	case '\'':
+		if strings.HasPrefix(s, `'''`) {
+			if len(s) < 6 || !strings.HasSuffix(s, `'''`) {
+				return nil, errors.New("unclosed multiline literal string")
+			}
+			body := s[3 : len(s)-3]
+			body = strings.TrimPrefix(body, "\n")
+			return body, nil
+		}
 		if len(s) < 2 || s[len(s)-1] != '\'' {
 			return nil, errors.New("unclosed literal string")
 		}
@@ -1060,10 +1150,74 @@ func parseTOMLValue(raw string) (any, error) {
 	if s == "false" {
 		return false, nil
 	}
-	if n, err := strconv.ParseInt(strings.ReplaceAll(s, "_", ""), 10, 64); err == nil {
+	cleanedNum := strings.ReplaceAll(s, "_", "")
+	if n, err := strconv.ParseInt(cleanedNum, 10, 64); err == nil {
 		return n, nil
 	}
+	if f, err := strconv.ParseFloat(cleanedNum, 64); err == nil {
+		return f, nil
+	}
 	return nil, fmt.Errorf("unrecognized value %q", s)
+}
+
+func findTripleQuoteClose(s, delim string) int {
+	if delim == `'''` {
+		return strings.Index(s, delim)
+	}
+	for i := 0; i+3 <= len(s); i++ {
+		if s[i:i+3] == delim {
+			// Count preceding backslashes to ignore escaped quotes.
+			bs := 0
+			for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
+				bs++
+			}
+			if bs%2 == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func unescapeTOMLBasicString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			switch s[i+1] {
+			case 'n':
+				b.WriteByte('\n')
+				i++
+				continue
+			case 'r':
+				b.WriteByte('\r')
+				i++
+				continue
+			case 't':
+				b.WriteByte('\t')
+				i++
+				continue
+			case '"':
+				b.WriteByte('"')
+				i++
+				continue
+			case '\\':
+				b.WriteByte('\\')
+				i++
+				continue
+			case '\n':
+				// Line-ending backslash trims newline and following whitespace.
+				i += 2
+				for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+					i++
+				}
+				i--
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 func splitTOMLList(s string) []string {

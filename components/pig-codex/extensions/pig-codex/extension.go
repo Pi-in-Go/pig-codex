@@ -72,21 +72,29 @@ Commit & Pull Request Guidelines
 // CodexState is the agreed JSON snapshot published via
 // ctx.SetStatus("codex", "codex-state:"+json) to the pig-codex frontend.
 type CodexState struct {
-	Model          string     `json:"model"`
-	Effort         string     `json:"effort"`
-	ApprovalPolicy string     `json:"approvalPolicy"`
-	SandboxMode    string     `json:"sandboxMode"`
-	PlanMode       bool       `json:"planMode"`
-	Plan           []PlanStep `json:"plan"`
-	Profile        string     `json:"profile"`
-	Cwd            string     `json:"cwd"`
-	GitBranch      string     `json:"gitBranch"`
-	GitDirty       bool       `json:"gitDirty"`
-	Statusline     []string   `json:"statusline"`
-	Version        string     `json:"version"`
-	CodexHome      string     `json:"codexHome"`
-	Permissions    string     `json:"permissions"`
-	Warnings       []string   `json:"warnings,omitempty"`
+	Model          string        `json:"model"`
+	Effort         string        `json:"effort"`
+	ApprovalPolicy string        `json:"approvalPolicy"`
+	SandboxMode    string        `json:"sandboxMode"`
+	PlanMode       bool          `json:"planMode"`
+	Plan           []PlanStep    `json:"plan"`
+	Profile        string        `json:"profile"`
+	Cwd            string        `json:"cwd"`
+	GitBranch      string        `json:"gitBranch"`
+	GitDirty       bool          `json:"gitDirty"`
+	Statusline     []string      `json:"statusline"`
+	Version        string        `json:"version"`
+	CodexHome      string        `json:"codexHome"`
+	Permissions    string        `json:"permissions"`
+	Warnings       []string      `json:"warnings,omitempty"`
+	ActiveProcs    []ProcSummary `json:"activeProcs,omitempty"`
+}
+
+// ProcSummary is a lightweight summary of an active background exec_command session.
+type ProcSummary struct {
+	ID      int    `json:"id"`
+	Command string `json:"command"`
+	Running bool   `json:"running"`
 }
 
 type codexRuntime struct {
@@ -135,9 +143,18 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		home, _ := os.UserHomeDir()
 		cfg := LoadConfig(cwd, home)
 
-		// Sync with active host model if present and not explicitly overridden by env.
-		if hostModel := strings.TrimSpace(ctx.Model()); hostModel != "" && os.Getenv("PIG_CODEX_MODEL") == "" {
+		// Best-effort sync of explicit config.toml / profile / Pig / env model & effort to PiG host.
+		if cfg.ModelExplicit && strings.TrimSpace(cfg.Model) != "" {
+			if ok, err := ctx.SetModelNamed(cfg.Model); err != nil {
+				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("could not apply configured model %q: %v", cfg.Model, err))
+			} else if !ok {
+				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("configured model %q could not be activated (missing provider auth or catalog entry)", cfg.Model))
+			}
+		} else if hostModel := strings.TrimSpace(ctx.Model()); hostModel != "" {
 			cfg.Model = hostModel
+		}
+		if cfg.EffortExplicit && cfg.Effort != "" {
+			ctx.SetThinkingLevel(string(cfg.Effort))
 		}
 
 		agentsText, agentsWarn := LoadAgentsInstructions(cfg.AgentsFiles, cfg.ProjectDocMaxBytes)
@@ -188,6 +205,28 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 			}, nil
 		}
 		return nil, nil
+	})
+
+	ext.OnEvent(sdk.EventContext, func(_ sdk.Context, data map[string]any) (any, error) {
+		rawMsgs, ok := data["messages"].([]any)
+		if !ok || len(rawMsgs) == 0 {
+			return nil, nil
+		}
+		filtered := make([]any, 0, len(rawMsgs))
+		changed := false
+		for _, item := range rawMsgs {
+			if m, ok := item.(map[string]any); ok {
+				if ct, _ := m["customType"].(string); ct == "codex-output" {
+					changed = true
+					continue
+				}
+			}
+			filtered = append(filtered, item)
+		}
+		if !changed {
+			return nil, nil
+		}
+		return map[string]any{"messages": filtered}, nil
 	})
 
 	ext.OnEvent(sdk.EventTurnEnd, func(ctx sdk.Context, _ map[string]any) (any, error) {
@@ -259,18 +298,15 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		return s.cmdStop(ctx, args)
 	})
 
-	ext.Command("mcp", "List configured MCP servers from config.toml", func(ctx sdk.Context, _ string) error {
-		return s.cmdMCP(ctx)
-	})
-
 	ext.Command("skills", "List discovered skills", func(ctx sdk.Context, _ string) error {
 		return s.cmdSkills(ctx)
 	})
 
 	ext.RegisterCommand("plan", sdk.CommandOptions{
-		Description: "Toggle plan mode (on/off) or display current plan steps",
+		Description: "Toggle plan mode (on/off/toggle) or display current plan steps",
 		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
 			return filterCompletions(prefix, []sdk.AutocompleteItem{
+				{Value: "toggle", Description: "Toggle plan mode on/off"},
 				{Value: "on", Description: "Enable plan mode"},
 				{Value: "off", Description: "Disable plan mode"},
 				{Value: "clear", Description: "Clear current plan steps"},
@@ -332,6 +368,26 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		return s.cmdStatusline(ctx, args)
 	})
 
+	ext.RegisterCommand("warnings", sdk.CommandOptions{
+		Description: "Show or clear current PiG-Codex warnings (/warnings [clear])",
+		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
+			return filterCompletions(prefix, []sdk.AutocompleteItem{
+				{Value: "clear", Description: "Clear current warnings"},
+			}), nil
+		},
+		Handler: func(ctx sdk.Context, args string) error {
+			return s.cmdWarnings(ctx, args)
+		},
+	})
+
+	ext.Command("clear", "Start a fresh PiG-Codex session", func(ctx sdk.Context, _ string) error {
+		return s.cmdClear(ctx)
+	})
+
+	ext.Command("exit", "Exit PiG-Codex cleanly", func(ctx sdk.Context, _ string) error {
+		return s.cmdExit(ctx)
+	})
+
 	ext.Command("debug-config", "Show resolved PiG-Codex config layers, provenance, and warnings", func(ctx sdk.Context, _ string) error {
 		return s.cmdDebugConfig(ctx)
 	})
@@ -358,6 +414,21 @@ func (s *codexRuntime) snapshotState() CodexState {
 	warnings = append(warnings, s.cfg.Warnings...)
 	warnings = append(warnings, s.agentsWarn...)
 
+	var activeProcs []ProcSummary
+	if s.execMgr != nil {
+		sessions := s.execMgr.list()
+		if len(sessions) > 0 {
+			activeProcs = make([]ProcSummary, 0, len(sessions))
+			for _, info := range sessions {
+				activeProcs = append(activeProcs, ProcSummary{
+					ID:      info.ID,
+					Command: info.Command,
+					Running: info.Running,
+				})
+			}
+		}
+	}
+
 	return CodexState{
 		Model:          s.cfg.Model,
 		Effort:         string(s.cfg.Effort),
@@ -374,6 +445,7 @@ func (s *codexRuntime) snapshotState() CodexState {
 		CodexHome:      s.cfg.CodexHome,
 		Permissions:    PermissionsLabel(s.cfg.ApprovalPolicy, s.cfg.SandboxMode),
 		Warnings:       warnings,
+		ActiveProcs:    activeProcs,
 	}
 }
 
@@ -429,17 +501,29 @@ func (s *codexRuntime) persistPigConfig() error {
 	s.mu.RLock()
 	path := s.cfg.PigConfigPath
 	codexHome := s.cfg.CodexHome
-	pf := PigConfigFile{
-		Model:          s.cfg.Model,
-		Effort:         s.cfg.Effort,
-		ApprovalPolicy: s.cfg.ApprovalPolicy,
-		SandboxMode:    s.cfg.SandboxMode,
-		Profile:        s.cfg.Profile,
-		Statusline:     slices.Clone(s.cfg.Statusline),
-	}
+	effort := s.cfg.Effort
+	approval := s.cfg.ApprovalPolicy
+	sandbox := s.cfg.SandboxMode
+	profile := s.cfg.Profile
+	statusline := slices.Clone(s.cfg.Statusline)
 	s.mu.RUnlock()
 	if path == "" {
 		return nil
+	}
+
+	// Preserve any previously saved Pig-owned model so saving unrelated settings
+	// (like /permissions or /effort) never overwrites it with the host model.
+	var existing PigConfigFile
+	if raw, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(raw, &existing)
+	}
+	pf := PigConfigFile{
+		Model:          existing.Model,
+		Effort:         effort,
+		ApprovalPolicy: approval,
+		SandboxMode:    sandbox,
+		Profile:        profile,
+		Statusline:     statusline,
 	}
 	return SavePigConfig(path, codexHome, pf)
 }
@@ -595,7 +679,7 @@ func (s *codexRuntime) cmdPermissions(ctx sdk.Context, args string) error {
 		s.mu.Unlock()
 		_ = s.persistPigConfig()
 		s.publishState(ctx)
-		return sendCommandOutput(ctx, fmt.Sprintf("Permissions set to %s (approval_policy=%s, sandbox_mode=%s).", label, pol, sb))
+		return sendCommandOutput(ctx, fmt.Sprintf("Permissions: %s (%s / %s, saved)", label, pol, sb))
 	}
 
 	if arg == "" {
@@ -786,6 +870,7 @@ func (s *codexRuntime) cmdStop(ctx sdk.Context, args string) error {
 	arg := strings.TrimSpace(args)
 	if arg == "" || strings.EqualFold(arg, "all") {
 		count := s.execMgr.stopAll()
+		s.publishState(ctx)
 		if count == 0 {
 			return sendCommandOutput(ctx, "No running exec_command sessions to stop.")
 		}
@@ -798,46 +883,8 @@ func (s *codexRuntime) cmdStop(ctx sdk.Context, args string) error {
 	if !s.execMgr.stop(id) {
 		return sendCommandOutput(ctx, fmt.Sprintf("No active exec_command session with ID %d.", id))
 	}
+	s.publishState(ctx)
 	return sendCommandOutput(ctx, fmt.Sprintf("Stopped exec_command session #%d.", id))
-}
-
-func (s *codexRuntime) cmdMCP(ctx sdk.Context) error {
-	s.mu.RLock()
-	servers := make(map[string]MCPServerConfig, len(s.cfg.MCPServers))
-	for k, v := range s.cfg.MCPServers {
-		servers[k] = v
-	}
-	s.mu.RUnlock()
-
-	if len(servers) == 0 {
-		return sendCommandOutput(ctx, "No MCP servers configured in config.toml.")
-	}
-	names := make([]string, 0, len(servers))
-	for name := range servers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	var b strings.Builder
-	b.WriteString("Configured MCP Servers:\n")
-	for _, name := range names {
-		srv := servers[name]
-		status := "enabled"
-		if srv.Enabled != nil && !*srv.Enabled {
-			status = "disabled"
-		}
-		transport := "stdio"
-		target := strings.TrimSpace(srv.Command + " " + strings.Join(srv.Args, " "))
-		if srv.URL != "" {
-			transport = "http"
-			target = srv.URL
-		}
-		if target == "" {
-			target = "(unconfigured)"
-		}
-		fmt.Fprintf(&b, "  - %s [%s, %s]: %s\n", name, transport, status, target)
-	}
-	return sendCommandOutput(ctx, strings.TrimRight(b.String(), "\n"))
 }
 
 func (s *codexRuntime) cmdSkills(ctx sdk.Context) error {
@@ -1010,6 +1057,16 @@ func (s *codexRuntime) cmdDiff(ctx sdk.Context, args string) error {
 func (s *codexRuntime) cmdPlan(ctx sdk.Context, args string) error {
 	arg := strings.ToLower(strings.TrimSpace(args))
 	switch arg {
+	case "toggle":
+		s.mu.Lock()
+		s.planMode = !s.planMode
+		enabled := s.planMode
+		s.mu.Unlock()
+		s.publishState(ctx)
+		if enabled {
+			return sendCommandOutput(ctx, "Plan mode enabled.")
+		}
+		return sendCommandOutput(ctx, "Plan mode disabled.")
 	case "on":
 		s.mu.Lock()
 		s.planMode = true
@@ -1041,8 +1098,55 @@ func (s *codexRuntime) cmdPlan(ctx sdk.Context, args string) error {
 		}
 		return sendCommandOutput(ctx, b.String())
 	default:
-		return sendCommandOutput(ctx, "Usage: /plan [on|off|clear]")
+		return sendCommandOutput(ctx, "Usage: /plan [toggle|on|off|clear]")
 	}
+}
+
+func (s *codexRuntime) cmdWarnings(ctx sdk.Context, args string) error {
+	arg := strings.ToLower(strings.TrimSpace(args))
+	if arg == "clear" {
+		s.mu.Lock()
+		count := len(s.cfg.Warnings) + len(s.agentsWarn)
+		s.cfg.Warnings = nil
+		s.agentsWarn = nil
+		s.mu.Unlock()
+		s.publishState(ctx)
+		if count == 0 {
+			return sendCommandOutput(ctx, "No warnings to clear.")
+		}
+		return sendCommandOutput(ctx, fmt.Sprintf("Cleared %d warning(s).", count))
+	}
+	st := s.snapshotState()
+	if len(st.Warnings) == 0 {
+		return sendCommandOutput(ctx, "No active warnings.")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Active warnings (%d):\n", len(st.Warnings))
+	for _, w := range st.Warnings {
+		fmt.Fprintf(&b, "  - %s\n", w)
+	}
+	b.WriteString("Run /warnings clear to dismiss.")
+	return sendCommandOutput(ctx, b.String())
+}
+
+func (s *codexRuntime) cmdClear(ctx sdk.Context) error {
+	res, err := ctx.NewSession(nil)
+	if err != nil {
+		return sendCommandOutput(ctx, fmt.Sprintf("Unable to start a new session: %v", err))
+	}
+	if res.Cancelled {
+		return sendCommandOutput(ctx, "Session clear cancelled.")
+	}
+	s.mu.Lock()
+	s.plan = nil
+	s.mu.Unlock()
+	s.publishState(ctx)
+	return sendCommandOutput(ctx, "Started a fresh session.")
+}
+
+func (s *codexRuntime) cmdExit(ctx sdk.Context) error {
+	ctx.Shutdown()
+	return nil
 }
 
 func (s *codexRuntime) cmdApprovals(ctx sdk.Context, args string) error {
@@ -1168,25 +1272,28 @@ func (s *codexRuntime) cmdHelp(ctx sdk.Context) error {
 		"  /diff [git-diff-args]      Show untracked files and bounded git diff",
 		"  /ps                        List running exec_command background sessions",
 		"  /stop <id|all>             Terminate running exec_command session(s)",
-		"  /mcp                       List configured MCP servers",
+		"  /mcp                       Manage and inspect MCP servers (built-in)",
 		"  /skills                    List discovered skills",
-		"  /plan [on|off|clear]       Toggle plan mode or show current plan steps",
-		"  /approvals <policy>        Set approval policy (untrusted|on-failure|on-request|never)",
-		"  /sandbox <mode>            Set sandbox mode (read-only|workspace-write|danger-full-access)",
-		"  /effort <level>            Get or set reasoning effort (low|medium|high)",
-		"  /statusline [items|reset]  Configure statusline items",
-		"  /debug-config              Show resolved config layers and provenance",
-		"  /help                      Show this command reference",
+		"  /plan [toggle|on|off|clear] Toggle plan mode or show current plan steps",
+		"  /approvals <policy>         Set approval policy (untrusted|on-failure|on-request|never)",
+		"  /sandbox <mode>             Set sandbox mode (read-only|workspace-write|danger-full-access)",
+		"  /effort <level>             Get or set reasoning effort (none|minimal|low|medium|high|xhigh|max)",
+		"  /statusline [items|reset]   Configure statusline items",
+		"  /warnings [clear]           Show or clear active configuration/runtime warnings",
+		"  /clear                      Start a fresh session",
+		"  /exit                       Exit PiG-Codex cleanly",
+		"  /debug-config               Show resolved config layers and provenance",
+		"  /help                       Show this command reference",
 	}, "\n")
 	return sendCommandOutput(ctx, help)
 }
 
 func sendCommandOutput(ctx sdk.Context, text string) error {
-	if ctx.HasUI() {
+	if ctx.HasUI() && !strings.Contains(text, "\n") {
 		ctx.Notify(text, "info")
 		return nil
 	}
-	_ = ctx.SendMessage("codex-info", text, true, sdk.SendMessageOptions{TriggerTurn: sdk.Bool(false)})
+	_ = ctx.SendMessage("codex-output", text, true, sdk.SendMessageOptions{TriggerTurn: sdk.Bool(false)})
 	return nil
 }
 

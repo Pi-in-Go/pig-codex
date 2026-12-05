@@ -6,12 +6,15 @@ build:
   extensionRealization: fused
   targets: [darwin/arm64, linux/amd64]
 
+tools: []
+
 packages:
   pig-codex: local:../../components/pig-codex
 
 extensions:
   - name: pig-codex
     origins: [package:pig-codex]
+  - name: pig-mcp-adapter
 
 slots:
   frontend:

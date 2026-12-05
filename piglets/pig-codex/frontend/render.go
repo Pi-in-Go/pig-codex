@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
@@ -13,13 +14,14 @@ import (
 )
 
 var (
-	ansiReset   = "\x1b[0m"
-	ansiBold    = "\x1b[1m"
-	ansiDim     = "\x1b[2m"
-	ansiItalic  = "\x1b[3m"
-	ansiReverse = "\x1b[7m"
+	ansiReset     = "\x1b[0m"
+	ansiBold      = "\x1b[1m"
+	ansiDim       = "\x1b[2m"
+	ansiItalic    = "\x1b[3m"
+	ansiReverse   = "\x1b[7m"
+	ansiStrikeDim = "\x1b[9;2m"
 
-	// PiG-Codex crisp Codex v0.174.0 palette (slate/neutral + #63A8F8 blue + amber/magenta/coral accents).
+	// Default dark-theme SGR tokens (used as fallback when Frame.Theme is absent).
 	fgBorder             = "\x1b[38;5;240m"
 	fgMuted              = "\x1b[38;2;150;158;166m"
 	fgSubtle             = "\x1b[38;5;250m"
@@ -37,12 +39,123 @@ var (
 	bgDrawer             = "\x1b[48;2;26;30;34m" // flat shaded drawer band
 	bgUserRow            = "\x1b[48;5;236m"
 	bgCodeRow            = "\x1b[48;5;235m"
+	bgDiffAddDark        = "\x1b[48;2;33;58;43m"    // #213A2B
+	bgDiffDelDark        = "\x1b[48;2;74;34;29m"    // #4A221D
+	bgDiffAddLight       = "\x1b[48;2;218;251;225m" // #DAFBE1
+	bgDiffDelLight       = "\x1b[48;2;255;235;233m" // #FFEBE9
 	defaultSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 	// Matches CSI SGR sequences (\x1b[...m).
 	sgrPattern = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 )
 
+type themePalette struct {
+	isDark      bool
+	termBg      rgbColor
+	fgBorder    string
+	fgMuted     string
+	fgSubtle    string
+	fgPrimary   string
+	fgAccent    string
+	fgSuccess   string
+	fgWarning   string
+	fgError     string
+	fgPlan      string
+	fgWatermark string
+	fgDiffAdd   string
+	fgDiffDel   string
+	fgDiffHunk  string
+	bgComposer  string
+	bgDrawer    string
+	bgUserRow   string
+	bgCodeRow   string
+	bgDiffAdd   string
+	bgDiffDel   string
+}
+
+func (s *codexSession) paletteLocked() themePalette {
+	isDark := true
+	hasPageBg := false
+	var pageBg rgbColor
+	if s.theme != nil {
+		isDark = s.theme.Dark
+		if raw, ok := s.theme.Colors["pageBg"]; ok {
+			if parsed, valid := parseHexRGB(raw); valid {
+				pageBg = parsed
+				hasPageBg = true
+			}
+		}
+	}
+
+	if isDark {
+		termBg := rgbColor{16, 18, 22}
+		composerBg := bgComposer
+		drawerBg := bgDrawer
+		if hasPageBg {
+			termBg = pageBg
+			composerBg = blendRGB(termBg, rgbColor{255, 255, 255}, 0.12).bgSGR()
+			drawerBg = blendRGB(termBg, rgbColor{255, 255, 255}, 0.08).bgSGR()
+		}
+		wmColor := blendRGB(termBg, rgbColor{210, 221, 235}, 0.18).fgSGR()
+		return themePalette{
+			isDark:      true,
+			termBg:      termBg,
+			fgBorder:    fgBorder,
+			fgMuted:     fgMuted,
+			fgSubtle:    fgSubtle,
+			fgPrimary:   fgPrimary,
+			fgAccent:    "\x1b[38;2;99;168;248m", // #63A8F8
+			fgSuccess:   fgSuccess,
+			fgWarning:   fgWarning,
+			fgError:     fgError,
+			fgPlan:      fgPlan,
+			fgWatermark: wmColor,
+			fgDiffAdd:   fgDiffAdd,
+			fgDiffDel:   fgDiffDel,
+			fgDiffHunk:  fgDiffHunk,
+			bgComposer:  composerBg,
+			bgDrawer:    drawerBg,
+			bgUserRow:   bgUserRow,
+			bgCodeRow:   bgCodeRow,
+			bgDiffAdd:   bgDiffAddDark,
+			bgDiffDel:   bgDiffDelDark,
+		}
+	}
+
+	// Light theme palette: 4% black tint over light bg (#F2F4F7 default), #1C64C8 accent.
+	termBg := rgbColor{252, 253, 255}
+	composerRGB := rgbColor{242, 244, 247} // #F2F4F7
+	drawerRGB := rgbColor{236, 239, 244}
+	if hasPageBg {
+		termBg = pageBg
+		composerRGB = blendRGB(termBg, rgbColor{0, 0, 0}, 0.04)
+		drawerRGB = blendRGB(termBg, rgbColor{0, 0, 0}, 0.06)
+	}
+	wmColor := blendRGB(termBg, rgbColor{40, 56, 78}, 0.18).fgSGR()
+	return themePalette{
+		isDark:      false,
+		termBg:      termBg,
+		fgBorder:    "\x1b[38;2;186;194;204m",
+		fgMuted:     "\x1b[38;2;100;110;122m",
+		fgSubtle:    "\x1b[38;2;64;72;82m",
+		fgPrimary:   "\x1b[38;2;24;28;34m",
+		fgAccent:    "\x1b[38;2;28;100;200m", // #1C64C8
+		fgSuccess:   "\x1b[38;2;26;127;55m",
+		fgWarning:   "\x1b[38;2;154;103;0m",
+		fgError:     "\x1b[38;2;207;34;46m",
+		fgPlan:      "\x1b[38;2;130;56;176m",
+		fgWatermark: wmColor,
+		fgDiffAdd:   "\x1b[38;2;17;99;41m",
+		fgDiffDel:   "\x1b[38;2;164;14;38m",
+		fgDiffHunk:  "\x1b[38;2;28;100;200m",
+		bgComposer:  composerRGB.bgSGR(),
+		bgDrawer:    drawerRGB.bgSGR(),
+		bgUserRow:   blendRGB(termBg, rgbColor{0, 0, 0}, 0.05).bgSGR(),
+		bgCodeRow:   blendRGB(termBg, rgbColor{0, 0, 0}, 0.04).bgSGR(),
+		bgDiffAdd:   bgDiffAddLight,
+		bgDiffDel:   bgDiffDelLight,
+	}
+}
 func (s *codexSession) paintLocked() {
 	if s.out == nil || s.closed || s.suspended {
 		return
@@ -206,7 +319,8 @@ func (s *codexSession) renderFrameLocked(cols, rows int) (lines []string, cursor
 			}
 		}
 		if s.scrollOffset > 0 && mainBudget > 0 {
-			badge := s.style(fgAccent+ansiBold, fmt.Sprintf(" ↑ %d lines (PgDn/End) ", s.scrollOffset))
+			pal := s.paletteLocked()
+			badge := s.style(pal.fgAccent+ansiBold, fmt.Sprintf(" ↑ %d lines (PgDn/End) ", s.scrollOffset))
 			bw := tui.VisibleWidth(badge)
 			if bw < cols {
 				mainView[0] = padRight(tui.TruncateToWidth(mainView[0], cols-bw, "", false), cols-bw) + badge
@@ -322,7 +436,7 @@ func (s *codexSession) renderMainTranscriptLocked(cols int) []string {
 }
 
 func (s *codexSession) shouldShowWatermarkLocked() bool {
-	if s.shortcutsOpen || s.warningsOpen {
+	if s.shortcutsOpen || s.warningsOpen || s.agentsOpen {
 		return false
 	}
 	if len(s.effectiveOverlaysLocked()) > 0 {
@@ -358,15 +472,16 @@ func (s *codexSession) renderCodexHeaderCardLocked(cols int) []string {
 		version = "v" + version
 	}
 
+	pal := s.paletteLocked()
 	if cols < 24 {
-		title := s.style(fgAccent, ">_ ") + s.style(fgPrimary+ansiBold, "PiG-Codex")
+		title := s.style(pal.fgAccent, ">_ ") + s.style(pal.fgPrimary+ansiBold, "PiG-Codex")
 		return []string{tui.TruncateToWidth(title, cols, "…", false)}
 	}
 
 	dir := s.relativizeCwdLocked(s.effectiveCwdLocked())
-	titleLine := "  " + s.style(fgAccent, ">_ ") + s.style(fgPrimary+ansiBold, "PiG-Codex") + " " + s.style(ansiDim+fgMuted, "("+version+")")
-	dirLine := "     " + s.style(ansiDim+fgMuted, dir)
-	introLine := "  " + s.style(fgSubtle, "To get started, describe a task or try one of these commands:")
+	titleLine := "  " + s.style(pal.fgAccent, ">_ ") + s.style(pal.fgPrimary+ansiBold, "PiG-Codex") + " " + s.style(ansiDim+pal.fgMuted, "("+version+")")
+	dirLine := "     " + s.style(ansiDim+pal.fgMuted, dir)
+	introLine := "  " + s.style(pal.fgSubtle, "To get started, describe a task or try one of these commands:")
 
 	cmds := [][2]string{
 		{"/init", "create an AGENTS.md file with instructions for PiG-Codex"},
@@ -386,7 +501,7 @@ func (s *codexSession) renderCodexHeaderCardLocked(cols int) []string {
 		"",
 	)
 	for _, c := range cmds {
-		row := "  " + s.style(fgPrimary, c[0]) + " " + s.style(ansiDim+fgMuted, "- "+c[1])
+		row := "  " + s.style(pal.fgPrimary, c[0]) + " " + s.style(ansiDim+pal.fgMuted, "- "+c[1])
 		lines = append(lines, tui.TruncateToWidth(row, cols, "…", false))
 	}
 	return lines
@@ -450,6 +565,13 @@ func filterStartupBannerAndWarnings(lines []string) (keep []string, warnings []s
 	// Detect whether this node contains stock PiG startup banner / resource sections.
 	section := "" // "", "suppress", "warnings"
 	suppressBannerBlock := false
+	var warnBuf []string
+	flushWarn := func() {
+		if len(warnBuf) > 0 {
+			warnings = append(warnings, strings.Join(warnBuf, " "))
+			warnBuf = nil
+		}
+	}
 	for _, raw := range lines {
 		plain := tui.StripTerminalSequences(raw)
 		trimmed := strings.TrimSpace(plain)
@@ -461,19 +583,22 @@ func filterStartupBannerAndWarnings(lines []string) (keep []string, warnings []s
 		// Check for PiG stock resource/warning section headers.
 		switch trimmed {
 		case "[Extension issues]", "[Skill warnings]":
+			flushWarn()
 			section = "warnings"
 			continue
 		case "[Context]", "[Prompts]", "[Extensions]", "[Skills]", "[Themes]", "[Tools]", "[Keybindings]":
+			flushWarn()
 			section = "suppress"
 			continue
 		}
 
 		if section == "warnings" {
 			if trimmed == "" {
+				flushWarn()
 				section = ""
 				continue
 			}
-			warnings = append(warnings, trimmed)
+			warnBuf = append(warnBuf, trimmed)
 			continue
 		}
 		if section == "suppress" {
@@ -494,6 +619,7 @@ func filterStartupBannerAndWarnings(lines []string) (keep []string, warnings []s
 		suppressBannerBlock = false
 		keep = append(keep, raw)
 	}
+	flushWarn()
 	return keep, warnings
 }
 
@@ -558,7 +684,8 @@ func (s *codexSession) renderMarkdownTextLocked(node fe.MarkdownText, cols int) 
 }
 
 func (s *codexSession) renderUserMessageLocked(text string, cols int) []string {
-	prefix := s.style(fgAccent+ansiBold, "› ")
+	pal := s.paletteLocked()
+	prefix := s.style(pal.fgAccent+ansiBold, "› ")
 	prefixW := tui.VisibleWidth(prefix)
 	avail := max(4, cols-prefixW)
 	rawLines := strings.Split(text, "\n")
@@ -573,9 +700,9 @@ func (s *codexSession) renderUserMessageLocked(text string, cols int) []string {
 			if i == 0 && j == 0 {
 				lead = prefix
 			}
-			row := lead + s.style(fgPrimary, wline)
+			row := lead + s.style(pal.fgPrimary, wline)
 			if !s.noColor {
-				row = bgUserRow + padRight(row, cols) + ansiReset
+				row = pal.bgUserRow + padRight(row, cols) + ansiReset
 			}
 			out = append(out, row)
 		}
@@ -584,6 +711,7 @@ func (s *codexSession) renderUserMessageLocked(text string, cols int) []string {
 }
 
 func (s *codexSession) renderAssistantMarkdownLocked(text string, streaming bool, cols int) []string {
+	pal := s.paletteLocked()
 	lines := strings.Split(text, "\n")
 	var out []string
 	inCode := false
@@ -599,12 +727,12 @@ func (s *codexSession) renderAssistantMarkdownLocked(text string, streaming bool
 				if codeLang != "" {
 					label = codeLang
 				}
-				bar := s.style(fgMuted, "  ┌─ "+label)
+				bar := s.style(pal.fgMuted, "  ┌─ "+label)
 				out = append(out, tui.TruncateToWidth(bar, cols, "…", false))
 			} else {
 				inCode = false
 				codeLang = ""
-				out = append(out, s.style(fgMuted, "  └─"))
+				out = append(out, s.style(pal.fgMuted, "  └─"))
 			}
 			continue
 		}
@@ -616,9 +744,9 @@ func (s *codexSession) renderAssistantMarkdownLocked(text string, streaming bool
 				wrapped = []string{""}
 			}
 			for _, wl := range wrapped {
-				row := s.style(fgMuted, "  │ ") + s.style(fgSubtle, wl)
+				row := s.style(pal.fgMuted, "  │ ") + s.style(pal.fgSubtle, wl)
 				if !s.noColor {
-					row = bgCodeRow + padRight(row, cols) + ansiReset
+					row = pal.bgCodeRow + padRight(row, cols) + ansiReset
 				}
 				out = append(out, row)
 			}
@@ -627,14 +755,14 @@ func (s *codexSession) renderAssistantMarkdownLocked(text string, streaming bool
 
 		if strings.HasPrefix(trimmed, "#") {
 			heading := strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
-			wrapped := tui.WrapTextWithAnsi(s.style(fgPrimary+ansiBold, heading), cols)
+			wrapped := tui.WrapTextWithAnsi(s.style(pal.fgPrimary+ansiBold, heading), cols)
 			out = append(out, wrapped...)
 			continue
 		}
 
 		if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
 			item := strings.TrimSpace(trimmed[2:])
-			bullet := s.style(fgAccent, "• ")
+			bullet := s.style(pal.fgAccent, "• ")
 			wrapped := tui.WrapTextWithAnsi(item, max(4, cols-2))
 			for idx, wl := range wrapped {
 				if idx == 0 {
@@ -656,10 +784,10 @@ func (s *codexSession) renderAssistantMarkdownLocked(text string, streaming bool
 	}
 
 	if inCode {
-		out = append(out, s.style(fgMuted, "  └─"))
+		out = append(out, s.style(pal.fgMuted, "  └─"))
 	}
 	if streaming {
-		cursor := s.style(fgAccent, "▍")
+		cursor := s.style(pal.fgAccent, "▍")
 		if len(out) == 0 {
 			out = append(out, cursor)
 		} else {
@@ -707,35 +835,46 @@ func (s *codexSession) renderAssistantTurnLocked(turn fe.AssistantTurn, cols int
 }
 
 func (s *codexSession) renderToolCardLocked(card fe.ToolCard, cols int) []string {
-	bullet := s.style(fgAccent, "•")
+	pal := s.paletteLocked()
+	bullet := s.style(pal.fgAccent, "•")
 	switch card.Status {
 	case fe.ToolDone:
-		bullet = s.style(fgSuccess, "•")
+		bullet = s.style(pal.fgSuccess, "•")
 	case fe.ToolError:
-		bullet = s.style(fgError, "•")
+		bullet = s.style(pal.fgError, "•")
 	case fe.ToolCancelled:
-		bullet = s.style(fgWarning, "•")
+		bullet = s.style(pal.fgWarning, "•")
 	case fe.ToolRunning, fe.ToolPending:
 		frame := defaultSpinnerFrames[s.spinnerTick%len(defaultSpinnerFrames)]
-		bullet = s.style(fgAccent, frame)
+		bullet = s.style(pal.fgAccent, frame)
 	}
 
 	title := formatCodexToolTitle(card)
+	diffStats := ""
+	if card.Diff != nil && strings.TrimSpace(card.Diff.Text) != "" {
+		adds, dels := countDiffChanges(card.Diff.Text)
+		diffStats = " " + s.style(pal.fgMuted, "(") +
+			s.style(pal.fgDiffAdd, fmt.Sprintf("+%d", adds)) + " " +
+			s.style(pal.fgDiffDel, fmt.Sprintf("-%d", dels)) +
+			s.style(pal.fgMuted, ")")
+	}
+
 	elapsed := formatElapsed(card.Elapsed)
+	elapsedStr := ""
 	if elapsed != "" {
-		title += " " + s.style(fgMuted, "("+elapsed+")")
+		elapsedStr = " " + s.style(pal.fgMuted, "("+elapsed+")")
 	}
 	expanded := card.Expanded || s.expandTools
 	hint := ""
 	if card.Output != "" || card.Diff != nil || len(card.Result) > 0 {
 		if expanded {
-			hint = s.style(fgMuted, " [Ctrl+E collapse]")
+			hint = s.style(pal.fgMuted, " [Ctrl+E collapse]")
 		} else {
-			hint = s.style(fgMuted, " [Ctrl+E expand]")
+			hint = s.style(pal.fgMuted, " [Ctrl+E expand]")
 		}
 	}
 
-	header := fmt.Sprintf("%s %s%s", bullet, s.style(fgPrimary+ansiBold, title), hint)
+	header := fmt.Sprintf("%s %s%s%s%s", bullet, s.style(pal.fgPrimary+ansiBold, title), diffStats, elapsedStr, hint)
 	out := []string{tui.TruncateToWidth(header, cols, "…", false)}
 
 	avail := max(4, cols-4)
@@ -745,15 +884,25 @@ func (s *codexSession) renderToolCardLocked(card fe.ToolCard, cols int) []string
 		if !expanded && limit > 8 {
 			limit = 8
 		}
-		for i := 0; i < limit; i++ {
+		for i := range limit {
 			dl := diffLines[i]
-			styled := s.styleDiffLine(dl)
-			out = append(out, s.style(fgBorder, "  │ ")+tui.TruncateToWidth(styled, avail, "…", false))
+			styled := s.styleDiffLine(dl, pal, avail)
+			out = append(out, s.style(pal.fgBorder, "  │ ")+styled)
 		}
 		if !expanded && len(diffLines) > limit {
-			out = append(out, s.style(fgMuted, fmt.Sprintf("  └ … %d more diff lines (Ctrl+E)", len(diffLines)-limit)))
+			out = append(out, s.style(pal.fgMuted, fmt.Sprintf("  └ … %d more diff lines (Ctrl+E)", len(diffLines)-limit)))
 		}
 		return out
+	}
+
+	// Authentic Codex Plan Update card styling when tool is update_plan / plan.
+	if isPlanToolName(card.Name) {
+		if steps := extractPlanStepsFromCard(card); len(steps) > 0 {
+			for _, st := range steps {
+				out = append(out, s.style(pal.fgBorder, "  │ ")+tui.TruncateToWidth(s.formatPlanStepRow(st, pal), avail, "…", false))
+			}
+			return out
+		}
 	}
 
 	bodyLines := card.Result
@@ -768,13 +917,74 @@ func (s *codexSession) renderToolCardLocked(card fe.ToolCard, cols int) []string
 	if !expanded && limit > 4 {
 		limit = 4
 	}
-	for i := 0; i < limit; i++ {
-		out = append(out, s.style(fgBorder, "  │ ")+tui.TruncateToWidth(bodyLines[i], avail, "…", false))
+	for i := range limit {
+		out = append(out, s.style(pal.fgBorder, "  │ ")+tui.TruncateToWidth(bodyLines[i], avail, "…", false))
 	}
 	if !expanded && len(bodyLines) > limit {
-		out = append(out, s.style(fgMuted, fmt.Sprintf("  └ … %d more lines (Ctrl+E)", len(bodyLines)-limit)))
+		out = append(out, s.style(pal.fgMuted, fmt.Sprintf("  └ … %d more lines (Ctrl+E)", len(bodyLines)-limit)))
 	}
 	return out
+}
+
+func countDiffChanges(diffText string) (adds, dels int) {
+	for _, line := range strings.Split(diffText, "\n") {
+		switch {
+		case strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---"):
+			continue
+		case strings.HasPrefix(line, "+"):
+			adds++
+		case strings.HasPrefix(line, "-"):
+			dels++
+		}
+	}
+	return adds, dels
+}
+
+func isPlanToolName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "update_plan", "plan":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractPlanStepsFromCard(card fe.ToolCard) []PlanStep {
+	if card.Arguments == nil {
+		return nil
+	}
+	rawPlan, ok := card.Arguments["plan"]
+	if !ok {
+		return nil
+	}
+	items, ok := rawPlan.([]any)
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	steps := make([]PlanStep, 0, len(items))
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		stepText, _ := m["step"].(string)
+		statusText, _ := m["status"].(string)
+		if strings.TrimSpace(stepText) != "" {
+			steps = append(steps, PlanStep{Step: strings.TrimSpace(stepText), Status: strings.TrimSpace(statusText)})
+		}
+	}
+	return steps
+}
+
+func (s *codexSession) formatPlanStepRow(step PlanStep, pal themePalette) string {
+	switch strings.ToLower(strings.TrimSpace(step.Status)) {
+	case "completed", "done":
+		return s.style(pal.fgSuccess, "✔ ") + s.style(ansiStrikeDim, step.Step)
+	case "in_progress", "in-progress", "active":
+		return s.style(pal.fgAccent+ansiBold, "□ "+step.Step)
+	default:
+		return s.style(ansiDim+pal.fgMuted, "□ "+step.Step)
+	}
 }
 
 func formatCodexToolTitle(card fe.ToolCard) string {
@@ -840,18 +1050,25 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func (s *codexSession) styleDiffLine(line string) string {
+func (s *codexSession) styleDiffLine(line string, pal themePalette, avail int) string {
+	trunc := tui.TruncateToWidth(line, avail, "…", false)
 	switch {
 	case strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---"):
-		return s.style(fgMuted+ansiBold, line)
+		return s.style(pal.fgMuted+ansiBold, trunc)
 	case strings.HasPrefix(line, "@@"):
-		return s.style(fgDiffHunk, line)
+		return s.style(pal.fgDiffHunk, trunc)
 	case strings.HasPrefix(line, "+"):
-		return s.style(fgDiffAdd, line)
+		if s.noColor {
+			return trunc
+		}
+		return pal.bgDiffAdd + pal.fgDiffAdd + padRight(trunc, avail) + ansiReset
 	case strings.HasPrefix(line, "-"):
-		return s.style(fgDiffDel, line)
+		if s.noColor {
+			return trunc
+		}
+		return pal.bgDiffDel + pal.fgDiffDel + padRight(trunc, avail) + ansiReset
 	default:
-		return s.style(fgSubtle, line)
+		return s.style(pal.fgSubtle, trunc)
 	}
 }
 
@@ -860,18 +1077,43 @@ func (s *codexSession) renderToastLocked(toast fe.Toast, cols int) []string {
 	if toast.Level == fe.ToastWarning {
 		return nil
 	}
-	color := fgAccent
+	pal := s.paletteLocked()
+	color := pal.fgAccent
 	prefix := "info"
 	switch toast.Level {
 	case fe.ToastError:
-		color = fgError
+		color = pal.fgError
 		prefix = "error"
 	}
-	text := strings.TrimSpace(toast.Text)
-	if text == "" && len(toast.Lines) > 0 {
-		text = strings.Join(toast.Lines, " ")
+	text := strings.TrimRight(toast.Text, "\n")
+	if strings.TrimSpace(text) == "" && len(toast.Lines) > 0 {
+		text = strings.Join(toast.Lines, "\n")
 	}
-	return []string{tui.TruncateToWidth(s.style(color+ansiBold, "["+prefix+"] ")+text, cols, "…", false)}
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	badge := s.style(color+ansiBold, "["+prefix+"] ")
+	badgeW := tui.VisibleWidth(badge)
+	avail := max(4, cols-badgeW)
+	indent := strings.Repeat(" ", badgeW)
+	rawLines := strings.Split(text, "\n")
+	out := make([]string, 0, len(rawLines))
+	first := true
+	for _, raw := range rawLines {
+		wrapped := tui.WrapTextWithAnsi(raw, avail)
+		if len(wrapped) == 0 {
+			wrapped = []string{""}
+		}
+		for _, wl := range wrapped {
+			if first {
+				out = append(out, tui.TruncateToWidth(badge+wl, cols, "…", false))
+				first = false
+			} else {
+				out = append(out, tui.TruncateToWidth(indent+wl, cols, "…", false))
+			}
+		}
+	}
+	return out
 }
 
 func (s *codexSession) renderFormCardLocked(form fe.FormCard, cols int) []string {
@@ -968,9 +1210,15 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 	var prefix []string
 	remaining := rows - statusRows - len(primary)
 
-	// Interactive drawers above composer (Warnings drawer via F2 or Shortcuts drawer via ?).
+	// Interactive drawers above composer (Warnings via F2, Agents via ←, Shortcuts via ?).
 	if s.warningsOpen && remaining >= 3 {
 		drawer := s.renderWarningsDrawerLocked(cols, min(remaining, 8))
+		if len(drawer) > 0 && len(drawer) <= remaining {
+			prefix = append(prefix, drawer...)
+			remaining -= len(drawer)
+		}
+	} else if s.agentsOpen && remaining >= 3 {
+		drawer := s.renderAgentsDrawerLocked(cols, min(remaining, 8))
 		if len(drawer) > 0 && len(drawer) <= remaining {
 			prefix = append(prefix, drawer...)
 			remaining -= len(drawer)
@@ -982,7 +1230,6 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 			remaining -= len(drawer)
 		}
 	}
-
 	// Plan card above composer when plan is non-empty and we have room.
 	if len(s.codexState.Plan) > 0 && remaining >= 3 {
 		planBox := s.renderPlanCardLocked(cols, min(remaining, 8))
@@ -1045,6 +1292,7 @@ func filterDockLines(lines []string) []string {
 }
 
 func (s *codexSession) renderWorkingRowLocked(w fe.Working, cols int) string {
+	pal := s.paletteLocked()
 	frames := w.Frames
 	if frames == nil {
 		frames = defaultSpinnerFrames
@@ -1055,28 +1303,37 @@ func (s *codexSession) renderWorkingRowLocked(w fe.Working, cols int) string {
 	}
 	msg := strings.TrimSpace(w.Message)
 	if msg == "" {
-		msg = "Working…"
+		msg = "Working"
 	}
-	hint := ""
-	if w.Interruptible {
-		hint = s.style(fgMuted, " (Esc to interrupt)")
+	elapsedSec := 0
+	if !w.StartedAt.IsZero() {
+		if d := time.Since(w.StartedAt); d > 0 {
+			elapsedSec = int(d.Seconds())
+		}
+	} else if !s.workingSince.IsZero() {
+		if d := time.Since(s.workingSince); d > 0 {
+			elapsedSec = int(d.Seconds())
+		}
 	}
-	return tui.TruncateToWidth(s.style(fgAccent, spin)+s.style(fgPrimary, msg)+hint, cols, "…", false)
+	meta := fmt.Sprintf(" (%ds • esc to interrupt)", elapsedSec)
+	row := "  " + s.style(pal.fgAccent+ansiBold, spin) + s.style(pal.fgAccent, msg) + s.style(ansiDim+pal.fgMuted, meta)
+	return tui.TruncateToWidth(row, cols, "…", false)
 }
 
 func (s *codexSession) renderPlanCardLocked(cols, maxRows int) []string {
 	if maxRows < 3 || len(s.codexState.Plan) == 0 {
 		return nil
 	}
+	pal := s.paletteLocked()
 	doneCount := 0
 	for _, step := range s.codexState.Plan {
-		if strings.EqualFold(step.Status, "completed") {
+		if strings.EqualFold(step.Status, "completed") || strings.EqualFold(step.Status, "done") {
 			doneCount++
 		}
 	}
 	title := fmt.Sprintf("Plan (%d/%d) [Ctrl+P]", doneCount, len(s.codexState.Plan))
 	if s.planCollapsed {
-		return s.renderRoundedBox(cols, title, []string{s.style(fgMuted, "collapsed — press Ctrl+P to expand")}, fgBorder, fgAccent+ansiBold)
+		return s.renderRoundedBox(cols, title, []string{s.style(pal.fgMuted, "collapsed — press Ctrl+P to expand")}, pal.fgBorder, pal.fgAccent+ansiBold)
 	}
 
 	maxBody := max(1, maxRows-2)
@@ -1084,25 +1341,13 @@ func (s *codexSession) renderPlanCardLocked(cols, maxRows int) []string {
 	for i, step := range s.codexState.Plan {
 		if len(body) >= maxBody {
 			if len(body) > 0 {
-				body[len(body)-1] = s.style(fgMuted, fmt.Sprintf("… +%d more steps", len(s.codexState.Plan)-i+1))
+				body[len(body)-1] = s.style(pal.fgMuted, fmt.Sprintf("… +%d more steps", len(s.codexState.Plan)-i+1))
 			}
 			break
 		}
-		var icon, textStyle string
-		switch strings.ToLower(strings.TrimSpace(step.Status)) {
-		case "completed", "done":
-			icon = s.style(fgSuccess, "☑")
-			textStyle = fgMuted
-		case "in_progress", "in-progress", "active":
-			icon = s.style(fgAccent+ansiBold, "◐")
-			textStyle = fgPrimary + ansiBold
-		default:
-			icon = s.style(fgMuted, "☐")
-			textStyle = fgSubtle
-		}
-		body = append(body, icon+" "+s.style(textStyle, step.Step))
+		body = append(body, s.formatPlanStepRow(step, pal))
 	}
-	return s.renderRoundedBox(cols, title, body, fgBorder, fgAccent+ansiBold)
+	return s.renderRoundedBox(cols, title, body, pal.fgBorder, pal.fgAccent+ansiBold)
 }
 
 func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, cols, maxRows int) (lines []string, cursorRow, cursorCol int, showCursor bool) {
@@ -1110,13 +1355,14 @@ func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, c
 		maxRows = 3
 	}
 	_ = working
+	pal := s.paletteLocked()
 
 	isBashMode := strings.HasPrefix(ed.Text, "!")
 	promptGlyph := " › "
-	promptStyle := fgPrimary + ansiBold
+	promptStyle := pal.fgPrimary + ansiBold
 	if isBashMode {
 		promptGlyph = " ! "
-		promptStyle = fgError + ansiBold
+		promptStyle = pal.fgError + ansiBold
 	}
 	promptW := tui.VisibleWidth(promptGlyph)
 	if cols <= promptW+2 {
@@ -1139,7 +1385,7 @@ func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, c
 			ph = "Ask PiG-Codex to do anything"
 		}
 		truncPh := tui.TruncateToWidth(ph, textAvail, "…", false)
-		body = append(body, s.renderShadedBandRow(cols, bgComposer, promptStyle, promptGlyph, ansiDim+fgMuted, truncPh))
+		body = append(body, s.renderShadedBandRow(cols, pal.bgComposer, promptStyle, promptGlyph, ansiDim+pal.fgMuted, truncPh))
 		cursorRow = 1
 		cursorCol = promptW
 		showCursor = ed.Sendable
@@ -1169,7 +1415,7 @@ func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, c
 			if tui.VisibleWidth(disp) > textAvail {
 				disp = tui.TruncateToWidth(disp, textAvail, "…", false)
 			}
-			body = append(body, s.renderShadedBandRow(cols, bgComposer, leadStyle, leadText, fgPrimary, disp))
+			body = append(body, s.renderShadedBandRow(cols, pal.bgComposer, leadStyle, leadText, pal.fgPrimary, disp))
 			if i == curLineIdx {
 				prefixText := utf16Prefix(lineText, curColUTF16)
 				visOff := tui.VisibleWidth(prefixText)
@@ -1183,7 +1429,7 @@ func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, c
 		}
 	}
 
-	padRow := s.renderShadedEmptyRow(cols, bgComposer)
+	padRow := s.renderShadedEmptyRow(cols, pal.bgComposer)
 	band := make([]string, 0, len(body)+2)
 	band = append(band, padRow)
 	band = append(band, body...)
@@ -1228,9 +1474,11 @@ func (s *codexSession) renderShortcutsDrawerLocked(cols, maxRows int) []string {
 	if maxRows < 3 {
 		return nil
 	}
+	pal := s.paletteLocked()
 	entries := [][2]string{
 		{"Enter", "send prompt"},
 		{"Shift+Tab", "toggle plan mode"},
+		{"←", "agents & background processes overview"},
 		{"Ctrl+T / Ctrl+O", "expand / collapse tool output"},
 		{"Ctrl+P", "collapse / expand plan card"},
 		{"PgUp / PgDn", "scroll transcript (End jumps to bottom)"},
@@ -1242,13 +1490,56 @@ func (s *codexSession) renderShortcutsDrawerLocked(cols, maxRows int) []string {
 		entries = entries[:maxItems]
 	}
 	out := make([]string, 0, len(entries)+2)
-	out = append(out, s.renderShadedBandRow(cols, bgDrawer, fgAccent+ansiBold, "  Shortcuts", ansiDim+fgMuted, "  (? or Esc to close)"))
+	out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, pal.fgAccent+ansiBold, "  Shortcuts", ansiDim+pal.fgMuted, "  (? or Esc to close)"))
 	for _, e := range entries {
-		keyCol := fmt.Sprintf("  %-13s", e[0])
-		desc := tui.TruncateToWidth(e[1], max(4, cols-len(keyCol)-1), "…", false)
-		out = append(out, s.renderShadedBandRow(cols, bgDrawer, fgPrimary+ansiBold, keyCol, fgMuted, desc))
+		keyCol := fmt.Sprintf("  %-18s", e[0])
+		desc := tui.TruncateToWidth(e[1], max(4, cols-tui.VisibleWidth(keyCol)-1), "…", false)
+		out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, pal.fgPrimary+ansiBold, keyCol, pal.fgMuted, desc))
 	}
-	out = append(out, s.renderShadedEmptyRow(cols, bgDrawer))
+	out = append(out, s.renderShadedEmptyRow(cols, pal.bgDrawer))
+	return out
+}
+
+func (s *codexSession) renderAgentsDrawerLocked(cols, maxRows int) []string {
+	if maxRows < 3 {
+		return nil
+	}
+	pal := s.paletteLocked()
+	out := make([]string, 0, min(maxRows, 8))
+	out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, pal.fgAccent+ansiBold, "  Agents", ansiDim+pal.fgMuted, "  (← or Esc to close)"))
+
+	// Primary active PiG-Codex session row.
+	model := s.effectiveModelLocked()
+	effort := s.effectiveEffortLocked()
+	sessionBullet := "○ "
+	sessionBulletStyle := pal.fgMuted
+	sessionStatus := "idle"
+	if s.hasWorkingLocked() {
+		sessionBullet = "● "
+		sessionBulletStyle = pal.fgSuccess + ansiBold
+		sessionStatus = "active"
+	}
+	sessionLabel := fmt.Sprintf("PiG-Codex (%s %s) · %s", model, effort, sessionStatus)
+	out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, sessionBulletStyle, "  "+sessionBullet, pal.fgPrimary, tui.TruncateToWidth(sessionLabel, max(4, cols-5), "…", false)))
+
+	// Background processes from CodexState.ActiveProcs.
+	maxProcs := max(0, maxRows-3)
+	for i, proc := range s.codexState.ActiveProcs {
+		if i >= maxProcs {
+			break
+		}
+		bGlyph := "○ "
+		bStyle := pal.fgMuted
+		stateLabel := "idle"
+		if proc.Running {
+			bGlyph = "● "
+			bStyle = pal.fgSuccess + ansiBold
+			stateLabel = "running"
+		}
+		desc := fmt.Sprintf("#%d %s (%s)", proc.ID, oneLine(proc.Command), stateLabel)
+		out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, bStyle, "  "+bGlyph, pal.fgSubtle, tui.TruncateToWidth(desc, max(4, cols-5), "…", false)))
+	}
+	out = append(out, s.renderShadedEmptyRow(cols, pal.bgDrawer))
 	return out
 }
 
@@ -1256,24 +1547,25 @@ func (s *codexSession) renderWarningsDrawerLocked(cols, maxRows int) []string {
 	if maxRows < 3 {
 		return nil
 	}
+	pal := s.paletteLocked()
 	warns := s.activeWarningsLocked()
 	out := make([]string, 0, min(maxRows, 6))
 	if len(warns) == 0 {
-		out = append(out, s.renderShadedBandRow(cols, bgDrawer, fgWarning+ansiBold, "  Warnings (0)", ansiDim+fgMuted, "  (Esc or F2 to close)"))
-		out = append(out, s.renderShadedBandRow(cols, bgDrawer, "", "  ", fgMuted, "No active warnings."))
-		out = append(out, s.renderShadedEmptyRow(cols, bgDrawer))
+		out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, pal.fgWarning+ansiBold, "  Warnings · 0 of 0", ansiDim+pal.fgMuted, "  (Esc or F2 to close)"))
+		out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, "", "  ", pal.fgMuted, "No active warnings."))
+		out = append(out, s.renderShadedEmptyRow(cols, pal.bgDrawer))
 		return out
 	}
 	idx := s.warningIndex
 	if idx < 0 || idx >= len(warns) {
 		idx = 0
 	}
-	header := fmt.Sprintf("  Warnings (%d/%d)", idx+1, len(warns))
-	hint := "  ←/→ cycle · Esc dismiss"
+	header := fmt.Sprintf("  Warnings · %d of %d", idx+1, len(warns))
+	hint := "  ←/→ cycle · k keep & next · Esc dismiss"
 	if len(warns) == 1 {
-		hint = "  Esc dismiss · F2 close"
+		hint = "  k keep · Esc dismiss"
 	}
-	out = append(out, s.renderShadedBandRow(cols, bgDrawer, fgWarning+ansiBold, header, ansiDim+fgMuted, hint))
+	out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, pal.fgWarning+ansiBold, header, ansiDim+pal.fgMuted, hint))
 
 	avail := max(4, cols-4)
 	wrapped := tui.WrapTextWithAnsi(warns[idx], avail)
@@ -1281,10 +1573,16 @@ func (s *codexSession) renderWarningsDrawerLocked(cols, maxRows int) []string {
 	if len(wrapped) > maxBody {
 		wrapped = wrapped[:maxBody]
 	}
-	for _, wl := range wrapped {
-		out = append(out, s.renderShadedBandRow(cols, bgDrawer, fgWarning, "  ⚠ ", fgPrimary, tui.TruncateToWidth(wl, avail, "…", false)))
+	for i, wl := range wrapped {
+		leadStyle := pal.fgWarning
+		leadText := "  ⚠ "
+		if i > 0 {
+			leadStyle = ""
+			leadText = "    "
+		}
+		out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, leadStyle, leadText, pal.fgPrimary, tui.TruncateToWidth(wl, avail, "…", false)))
 	}
-	out = append(out, s.renderShadedEmptyRow(cols, bgDrawer))
+	out = append(out, s.renderShadedEmptyRow(cols, pal.bgDrawer))
 	return out
 }
 
@@ -1596,30 +1894,39 @@ func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working) []
 		segments = append(segments, sandbox)
 	}
 
+	pal := s.paletteLocked()
 	line1Text := "  " + strings.Join(segments, " · ")
-	line1 := s.style(fgMuted, tui.TruncateToWidth(line1Text, cols, "…", false))
+	line1 := s.style(pal.fgMuted, tui.TruncateToWidth(line1Text, cols, "…", false))
 
 	// Line 2: left hint + right-aligned warning badge or plan mode indicator.
 	leftText := "  ← for agents · ? for shortcuts"
 	if working != nil {
 		leftText = "  esc to interrupt"
 	}
-	left := s.style(ansiDim+fgMuted, leftText)
+	left := s.style(ansiDim+pal.fgMuted, leftText)
 
 	warns := s.activeWarningsLocked()
 	right := ""
-	if len(warns) > 0 {
+	if s.codexState.PlanMode && len(warns) > 0 {
 		word := "warning"
 		if len(warns) > 1 {
 			word = "warnings"
 		}
-		badge := s.style(fgWarning, fmt.Sprintf("⚠ %d %s", len(warns), word))
-		tail := s.style(fgMuted, " · ") + s.style(fgPrimary+ansiBold, "f2") + s.style(fgMuted, " to view")
+		planPart := s.style(pal.fgPlan, "Plan mode (shift+tab)")
+		badge := s.style(pal.fgWarning, fmt.Sprintf("⚠ %d %s", len(warns), word))
+		tail := s.style(pal.fgMuted, " · ") + s.style(pal.fgPrimary+ansiBold, "f2") + s.style(pal.fgMuted, " to view")
+		right = planPart + s.style(pal.fgMuted, " · ") + badge + tail + " "
+	} else if len(warns) > 0 {
+		word := "warning"
+		if len(warns) > 1 {
+			word = "warnings"
+		}
+		badge := s.style(pal.fgWarning, fmt.Sprintf("⚠ %d %s", len(warns), word))
+		tail := s.style(pal.fgMuted, " · ") + s.style(pal.fgPrimary+ansiBold, "f2") + s.style(pal.fgMuted, " to view")
 		right = badge + tail + " "
 	} else if s.codexState.PlanMode {
-		right = s.style(fgPlan, "Plan mode (shift+tab)") + " "
+		right = s.style(pal.fgPlan, "Plan mode (shift+tab)") + " "
 	}
-
 	var line2 string
 	if right == "" {
 		line2 = tui.TruncateToWidth(left, cols, "…", false)

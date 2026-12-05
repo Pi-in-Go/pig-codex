@@ -245,6 +245,21 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 
 			res, err := ApplyPatch(root, sb, patchText)
 			if err != nil {
+				if res.HasChanges() {
+					s.triggerGitProbe(ctx)
+					return sdk.ToolResult{
+						Content: fmt.Sprintf("apply_patch failed partway through: %v\n\n%s", err, res.PartialSummary()),
+						Details: map[string]any{
+							"partial": true,
+							"added":   res.Added,
+							"updated": res.Updated,
+							"moved":   res.Moved,
+							"deleted": res.Deleted,
+							"error":   err.Error(),
+						},
+						IsError: true,
+					}, nil
+				}
 				return sdk.ToolResult{Content: "apply_patch failed: " + err.Error(), IsError: true}, nil
 			}
 			s.triggerGitProbe(ctx)
@@ -563,6 +578,7 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 			if err != nil {
 				return sdk.ToolResult{Content: "error running exec_command: " + err.Error(), IsError: true}, nil
 			}
+			s.publishState(ctx)
 			return formatExecToolResult(res), nil
 		},
 	)
@@ -623,6 +639,7 @@ func (s *codexRuntime) registerTools(ext *sdk.Extension) {
 			if err != nil {
 				return sdk.ToolResult{Content: "error in write_stdin: " + err.Error(), IsError: true}, nil
 			}
+			s.publishState(ctx)
 			return formatExecToolResult(res), nil
 		},
 	)

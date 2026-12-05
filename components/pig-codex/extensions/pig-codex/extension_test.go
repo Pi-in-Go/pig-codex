@@ -370,22 +370,28 @@ type wireEnvelope struct {
 }
 
 type testHost struct {
-	t              *testing.T
-	conn           net.Conn
-	writeMu        sync.Mutex
-	mu             sync.Mutex
-	handlers       map[string]int
-	commands       []string
-	statuses       map[string]string
-	messages       []string
-	userMessages   []string
-	notifies       []string
-	confirmPrompts []string
-	selectQueue    []any
-	inputQueue     []any
-	confirmResult  bool
-	respCh         map[string]chan wireEnvelope
-	done           chan struct{}
+	t               *testing.T
+	conn            net.Conn
+	writeMu         sync.Mutex
+	mu              sync.Mutex
+	handlers        map[string]int
+	commands        []string
+	statuses        map[string]string
+	messages        []string
+	outputs         []string
+	userMessages    []string
+	notifies        []string
+	confirmPrompts  []string
+	selectQueue     []any
+	inputQueue      []any
+	confirmResult   bool
+	thinkingLevels  []string
+	resolvedModels  []string
+	resolveModelErr string
+	shutdownCalled  bool
+	newSessionCalls int
+	respCh          map[string]chan wireEnvelope
+	done            chan struct{}
 }
 
 func startExtensionHarness(t *testing.T, cwd string) (*testHost, func()) {
@@ -482,6 +488,7 @@ func startExtensionHarness(t *testing.T, cwd string) (*testHost, func()) {
 					msg, _ := nm.Args["message"].(string)
 					h.mu.Lock()
 					h.notifies = append(h.notifies, msg)
+					h.outputs = append(h.outputs, msg)
 					h.mu.Unlock()
 				}
 			}
@@ -515,6 +522,7 @@ func (h *testHost) handleHostCall(id, method string, args map[string]any) {
 		msg, _ := args["message"].(string)
 		h.mu.Lock()
 		h.notifies = append(h.notifies, msg)
+		h.outputs = append(h.outputs, msg)
 		h.mu.Unlock()
 	case "ui.select":
 		h.mu.Lock()
@@ -554,6 +562,7 @@ func (h *testHost) handleHostCall(id, method string, args map[string]any) {
 		}
 		h.mu.Lock()
 		h.messages = append(h.messages, content)
+		h.outputs = append(h.outputs, content)
 		h.mu.Unlock()
 	case "sendUserMessage":
 		content, _ := args["content"].(string)
@@ -568,8 +577,33 @@ func (h *testHost) handleHostCall(id, method string, args map[string]any) {
 		}
 	case "getContextUsage":
 		result = map[string]any{"tokens": 1234, "percent": 12.5}
-	case "setModelNamed":
-		result = map[string]any{"ok": true}
+	case "resolveModel":
+		spec, _ := args["spec"].(string)
+		h.mu.Lock()
+		h.resolvedModels = append(h.resolvedModels, spec)
+		errMsg := h.resolveModelErr
+		h.mu.Unlock()
+		if errMsg != "" {
+			result = map[string]any{"error": errMsg}
+		} else {
+			result = map[string]any{"model": map[string]any{"id": spec, "provider": "openai"}}
+		}
+	case "setModel":
+		result = map[string]any{"success": true}
+	case "setThinkingLevel":
+		lvl, _ := args["level"].(string)
+		h.mu.Lock()
+		h.thinkingLevels = append(h.thinkingLevels, lvl)
+		h.mu.Unlock()
+	case "newSession":
+		h.mu.Lock()
+		h.newSessionCalls++
+		h.mu.Unlock()
+		result = map[string]any{"cancelled": false}
+	case "shutdown":
+		h.mu.Lock()
+		h.shutdownCalled = true
+		h.mu.Unlock()
 	}
 	raw, _ := json.Marshal(result)
 	cr, _ := json.Marshal(map[string]any{"result": json.RawMessage(raw)})
@@ -667,11 +701,8 @@ func (h *testHost) codexState() CodexState {
 func (h *testHost) lastOutput() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.notifies) > 0 {
-		return h.notifies[len(h.notifies)-1]
-	}
-	if len(h.messages) > 0 {
-		return h.messages[len(h.messages)-1]
+	if len(h.outputs) > 0 {
+		return h.outputs[len(h.outputs)-1]
 	}
 	return ""
 }
@@ -687,6 +718,7 @@ func (h *testHost) lastUserMessage() string {
 func TestExtensionLifecycleToolsAndSlashCommands(t *testing.T) {
 	ws := t.TempDir()
 	pigCfg := filepath.Join(t.TempDir(), "pig-codex.json")
+	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("PIG_CODEX_CONFIG", pigCfg)
 	t.Setenv("PIG_CODEX_STOCK_TUI", "")
 
@@ -887,12 +919,12 @@ func TestNewCommandsAndToolsParity(t *testing.T) {
 		t.Fatalf("expected custom review prompt, got %q", h.lastUserMessage())
 	}
 
-	// /mcp lists configured servers.
-	h.sendRequest("cmd-mcp", map[string]any{"method": "command", "tool": "mcp", "args": ""})
-	if out := h.lastOutput(); !strings.Contains(out, "docs [stdio, enabled]") || !strings.Contains(out, "remote [http, disabled]") {
-		t.Fatalf("unexpected /mcp output: %q", out)
+	// Verify /mcp is NOT registered by pig-codex (owned by PiG built-in mcp / pig-mcp-adapter to avoid conflict).
+	for _, name := range h.commands {
+		if name == "mcp" {
+			t.Fatalf("extension must not register /mcp (conflicts with built-in mcp)")
+		}
 	}
-
 	// /skills lists skills from host.
 	h.sendRequest("cmd-skills", map[string]any{"method": "command", "tool": "skills", "args": ""})
 	if out := h.lastOutput(); !strings.Contains(out, "demo-skill") {
@@ -1071,6 +1103,246 @@ func TestPolicySecurityAuditFixes(t *testing.T) {
 	}
 	if ok, _ := IsDangerousCommand("sudo reboot"); !ok {
 		t.Fatalf("expected sudo reboot to be flagged dangerous")
+	}
+}
+
+func TestTOMLMultilineStringsFloatsAndProfileReapply(t *testing.T) {
+	home := t.TempDir()
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rawTOML := strings.Join([]string{
+		`model = "o3-codex"`,
+		`temperature = 0.5`,
+		`top_p = 1.25`,
+		`instructions = """`,
+		`Line one of instructions.`,
+		`Line two with "quotes" and # hash.`,
+		`"""`,
+		``,
+		`[profiles.deep]`,
+		`model = "gpt-5-deep"`,
+		`model_reasoning_effort = "high"`,
+		`sandbox_mode = "read-only"`,
+		``,
+		`[profiles.fast]`,
+		`model = "gpt-5-mini"`,
+		`model_reasoning_effort = "low"`,
+		`sandbox_mode = "workspace-write"`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(rawTOML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pigCfgPath := filepath.Join(home, ".config", "pig-codex", "config.json")
+	t.Setenv("CODEX_HOME", codexDir)
+	t.Setenv("PIG_CODEX_CONFIG", pigCfgPath)
+	t.Setenv("PIG_CODEX_MODEL", "")
+	t.Setenv("PIG_CODEX_EFFORT", "")
+	t.Setenv("PIG_CODEX_APPROVAL_POLICY", "")
+	t.Setenv("PIG_CODEX_SANDBOX_MODE", "")
+
+	// Select profile "deep" in Pig-owned config without setting model/effort/sandbox explicitly.
+	if err := SavePigConfig(pigCfgPath, codexDir, PigConfigFile{
+		Profile: "deep",
+	}); err != nil {
+		t.Fatalf("SavePigConfig: %v", err)
+	}
+
+	cfg := LoadConfig(t.TempDir(), home)
+	if len(cfg.Warnings) != 0 {
+		t.Fatalf("expected 0 parse warnings for multiline strings and floats, got %v", cfg.Warnings)
+	}
+	if !strings.Contains(cfg.Instructions, "Line one of instructions.") || !strings.Contains(cfg.Instructions, `Line two with "quotes" and # hash.`) {
+		t.Fatalf("unexpected multiline instructions: %q", cfg.Instructions)
+	}
+	if cfg.Model != "gpt-5-deep" {
+		t.Fatalf("expected re-applied profile 'deep' model=gpt-5-deep, got %q", cfg.Model)
+	}
+	if cfg.Effort != EffortHigh {
+		t.Fatalf("expected re-applied profile 'deep' effort=high, got %q", cfg.Effort)
+	}
+	if cfg.SandboxMode != SandboxReadOnly {
+		t.Fatalf("expected re-applied profile 'deep' sandbox=read-only, got %q", cfg.SandboxMode)
+	}
+}
+
+func TestApplyPatchPartialFailureReporting(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "existing.txt"), []byte("alpha\nbeta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hunk 1 adds created.txt (succeeds); Hunk 2 fails to match context in existing.txt.
+	patch := strings.Join([]string{
+		"*** Begin Patch",
+		"*** Add File: created.txt",
+		"+hello from hunk 1",
+		"*** Update File: existing.txt",
+		"@@ nonexistent context",
+		"-does not match",
+		"+replacement",
+		"*** End Patch",
+	}, "\n")
+
+	res, err := ApplyPatch(ws, SandboxWorkspaceWrite, patch)
+	if err == nil {
+		t.Fatalf("expected ApplyPatch to fail on second hunk")
+	}
+	if !res.HasChanges() || len(res.Added) != 1 || res.Added[0] != "created.txt" {
+		t.Fatalf("expected partial PatchResult with Added=[created.txt], got %+v", res)
+	}
+	if summary := res.PartialSummary(); !strings.Contains(summary, "A created.txt") {
+		t.Fatalf("expected partial summary to list created.txt, got %q", summary)
+	}
+
+	// Also verify the apply_patch tool returns partial state in Content and Details.
+	pigCfg := filepath.Join(t.TempDir(), "pig-codex.json")
+	t.Setenv("PIG_CODEX_CONFIG", pigCfg)
+	h, cleanup := startExtensionHarness(t, ws)
+	defer cleanup()
+
+	h.sendRequest("ev-start", map[string]any{
+		"method":     "event",
+		"event":      "session_start",
+		"handler_id": h.handlers["session_start"],
+		"args":       map[string]any{},
+	})
+	_ = os.Remove(filepath.Join(ws, "created.txt"))
+
+	toolRes := h.sendRequest("tool-partial-patch", map[string]any{
+		"method":       "tool_call",
+		"tool":         "apply_patch",
+		"tool_call_id": "tc-partial-1",
+		"args":         map[string]any{"input": patch},
+	})
+	if isErr, _ := toolRes["is_error"].(bool); !isErr {
+		t.Fatalf("expected apply_patch tool to return is_error=true, got %+v", toolRes)
+	}
+	content, _ := toolRes["content"].(string)
+	if !strings.Contains(content, "Partial changes already applied") || !strings.Contains(content, "A created.txt") {
+		t.Fatalf("expected partial-patch reporting in content, got %q", content)
+	}
+}
+
+func TestDeepBackendCommandsActiveProcsAndHostSync(t *testing.T) {
+	home := t.TempDir()
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tomlData := strings.Join([]string{
+		`model = "openai/o3-codex"`,
+		`model_reasoning_effort = "high"`,
+		`bad malformed line`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(tomlData), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := t.TempDir()
+	pigCfg := filepath.Join(t.TempDir(), "pig-codex.json")
+	t.Setenv("CODEX_HOME", codexDir)
+	t.Setenv("PIG_CODEX_CONFIG", pigCfg)
+	t.Setenv("PIG_CODEX_MODEL", "")
+	t.Setenv("PIG_CODEX_EFFORT", "")
+	t.Setenv("PIG_CODEX_STOCK_TUI", "")
+
+	h, cleanup := startExtensionHarness(t, ws)
+	defer cleanup()
+
+	// 1. EventSessionStart syncs config.toml model & effort to PiG host.
+	h.sendRequest("ev-start", map[string]any{
+		"method":     "event",
+		"event":      "session_start",
+		"handler_id": h.handlers["session_start"],
+		"args":       map[string]any{},
+	})
+	h.mu.Lock()
+	resolved := append([]string(nil), h.resolvedModels...)
+	thinking := append([]string(nil), h.thinkingLevels...)
+	h.mu.Unlock()
+	if len(resolved) == 0 || resolved[0] != "openai/o3-codex" {
+		t.Fatalf("expected session_start to call SetModelNamed(openai/o3-codex), got %v", resolved)
+	}
+	if len(thinking) == 0 || thinking[0] != "high" {
+		t.Fatalf("expected session_start to call SetThinkingLevel(high), got %v", thinking)
+	}
+
+	// 2. Saving /effort must NOT overwrite Pig-owned config.json model with host model.
+	h.sendRequest("cmd-effort-save", map[string]any{"method": "command", "tool": "effort", "args": "low"})
+	rawPig, err := os.ReadFile(pigCfg)
+	if err != nil {
+		t.Fatalf("read pigCfg: %v", err)
+	}
+	var savedPF PigConfigFile
+	if err := json.Unmarshal(rawPig, &savedPF); err != nil {
+		t.Fatalf("unmarshal pigCfg: %v", err)
+	}
+	if savedPF.Model != "" {
+		t.Fatalf("expected saving /effort NOT to write host model into pig-owned config.json, got %q", savedPF.Model)
+	}
+	if savedPF.Effort != EffortLow {
+		t.Fatalf("expected saved effort=low, got %q", savedPF.Effort)
+	}
+
+	// 3. /plan toggle flips planMode on and off.
+	if h.codexState().PlanMode {
+		t.Fatalf("expected initial PlanMode=false")
+	}
+	h.sendRequest("cmd-plan-toggle-1", map[string]any{"method": "command", "tool": "plan", "args": "toggle"})
+	if !h.codexState().PlanMode {
+		t.Fatalf("expected PlanMode=true after first /plan toggle")
+	}
+	h.sendRequest("cmd-plan-toggle-2", map[string]any{"method": "command", "tool": "plan", "args": "toggle"})
+	if h.codexState().PlanMode {
+		t.Fatalf("expected PlanMode=false after second /plan toggle")
+	}
+
+	// 4. /warnings prints active warnings via multiline SendMessage and /warnings clear dismisses them.
+	h.sendRequest("cmd-warn-show", map[string]any{"method": "command", "tool": "warnings", "args": ""})
+	if out := h.lastOutput(); !strings.Contains(out, "Active warnings") {
+		t.Fatalf("expected /warnings to list active warnings, got %q", out)
+	}
+	h.sendRequest("cmd-warn-clear", map[string]any{"method": "command", "tool": "warnings", "args": "clear"})
+	if len(h.codexState().Warnings) != 0 {
+		t.Fatalf("expected 0 warnings after /warnings clear, got %v", h.codexState().Warnings)
+	}
+
+	// 5. ActiveProcs published in CodexState while exec_command runs, cleared on /stop.
+	if runtime.GOOS != "windows" {
+		h.sendRequest("tool-exec-proc", map[string]any{
+			"method":       "tool_call",
+			"tool":         "exec_command",
+			"tool_call_id": "tc-exec-proc",
+			"args": map[string]any{
+				"cmd":           "sleep 10",
+				"yield_time_ms": 50,
+			},
+		})
+		st := h.codexState()
+		if len(st.ActiveProcs) != 1 || !st.ActiveProcs[0].Running || st.ActiveProcs[0].Command != "sleep 10" {
+			t.Fatalf("expected 1 running ActiveProc in CodexState, got %+v", st.ActiveProcs)
+		}
+		h.sendRequest("cmd-stop-proc", map[string]any{"method": "command", "tool": "stop", "args": "all"})
+		if st := h.codexState(); len(st.ActiveProcs) != 0 {
+			t.Fatalf("expected 0 ActiveProcs after /stop all, got %+v", st.ActiveProcs)
+		}
+	}
+
+	// 6. /clear invokes NewSession and /exit invokes Shutdown.
+	h.sendRequest("cmd-clear", map[string]any{"method": "command", "tool": "clear", "args": ""})
+	h.sendRequest("cmd-exit", map[string]any{"method": "command", "tool": "exit", "args": ""})
+	h.mu.Lock()
+	newSess := h.newSessionCalls
+	shut := h.shutdownCalled
+	h.mu.Unlock()
+	if newSess != 1 {
+		t.Fatalf("expected /clear to call newSession once, got %d", newSess)
+	}
+	if !shut {
+		t.Fatalf("expected /exit to call shutdown")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
 	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
@@ -251,10 +252,14 @@ func TestPlanBoxRenderingAndCollapseToggle(t *testing.T) {
 	cs.mu.Unlock()
 	plain := tui.StripTerminalSequences(strings.Join(lines, "\n"))
 
-	for _, want := range []string{"Plan (1/3)", "☑ Inspect repository", "◐ Implement frontend", "☐ Run porter audit"} {
+	for _, want := range []string{"Plan (1/3)", "✔ Inspect repository", "□ Implement frontend", "□ Run porter audit"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("expected plan box to contain %q, got:\n%s", want, plain)
 		}
+	}
+	rawJoined := strings.Join(lines, "\n")
+	if !strings.Contains(rawJoined, ansiStrikeDim) {
+		t.Errorf("expected completed plan step to use strikethrough dim SGR %q", ansiStrikeDim)
 	}
 
 	// Toggle collapse via Kitty CSI-u Ctrl+P (\x1b[112;5u).
@@ -571,7 +576,7 @@ func TestStockBannerSuppressionAndWarningCaptureToF2Drawer(t *testing.T) {
 	drawerLines, _, _, _ := cs.renderFrameLocked(100, 32)
 	cs.mu.Unlock()
 	drawerPlain := tui.StripTerminalSequences(strings.Join(drawerLines, "\n"))
-	if !strings.Contains(drawerPlain, "Warnings (1/3)") || !strings.Contains(drawerPlain, "Codex config deprecated key") {
+	if !strings.Contains(drawerPlain, "Warnings · 1 of 3") || !strings.Contains(drawerPlain, "Codex config deprecated key") {
 		t.Fatalf("expected first warning in drawer, got:\n%s", drawerPlain)
 	}
 
@@ -583,8 +588,20 @@ func TestStockBannerSuppressionAndWarningCaptureToF2Drawer(t *testing.T) {
 	drawerLines2, _, _, _ := cs.renderFrameLocked(100, 32)
 	cs.mu.Unlock()
 	drawerPlain2 := tui.StripTerminalSequences(strings.Join(drawerLines2, "\n"))
-	if !strings.Contains(drawerPlain2, "Warnings (2/3)") || !strings.Contains(drawerPlain2, "legacy-ext failed to load") {
+	if !strings.Contains(drawerPlain2, "Warnings · 2 of 3") || !strings.Contains(drawerPlain2, "legacy-ext failed to load") {
 		t.Fatalf("expected second warning after Right arrow, got:\n%s", drawerPlain2)
+	}
+
+	// Press 'k' to keep & advance to warning 3 of 3.
+	if !cs.HandleInput("k") {
+		t.Fatalf("expected 'k' to keep and advance to next warning")
+	}
+	cs.mu.Lock()
+	drawerLines3, _, _, _ := cs.renderFrameLocked(100, 32)
+	cs.mu.Unlock()
+	drawerPlain3 := tui.StripTerminalSequences(strings.Join(drawerLines3, "\n"))
+	if !strings.Contains(drawerPlain3, "Warnings · 3 of 3") || !strings.Contains(drawerPlain3, "broken-skill missing frontmatter") {
+		t.Fatalf("expected third warning after 'k', got:\n%s", drawerPlain3)
 	}
 
 	// Press Esc to dismiss all warnings and close drawer.
@@ -595,7 +612,7 @@ func TestStockBannerSuppressionAndWarningCaptureToF2Drawer(t *testing.T) {
 	afterDismiss, _, _, _ := cs.renderFrameLocked(100, 32)
 	cs.mu.Unlock()
 	afterPlain := tui.StripTerminalSequences(strings.Join(afterDismiss, "\n"))
-	if strings.Contains(afterPlain, "⚠ 3 warnings") || strings.Contains(afterPlain, "Warnings (") {
+	if strings.Contains(afterPlain, "⚠ 3 warnings") || strings.Contains(afterPlain, "Warnings ·") {
 		t.Fatalf("expected warnings dismissed after Esc, got:\n%s", afterPlain)
 	}
 }
@@ -801,5 +818,319 @@ func TestStructuredTranscriptClickSuppressionWarningToastAndToolTitles(t *testin
 		if got := formatCodexToolTitle(tc.card); got != tc.want {
 			t.Errorf("formatCodexToolTitle(%q) = %q, want %q", tc.card.Name, got, tc.want)
 		}
+	}
+}
+
+func TestLightAndDarkThemeBlendingAndStudioWatermark(t *testing.T) {
+	cs, _ := openTestSession(t, 100, 36, nil)
+
+	// Dark theme with custom pageBg (#101216): composer gets 12% white tint, accent is #63A8F8.
+	_ = cs.Apply(fe.Frame{
+		Theme: &fe.Theme{
+			Name:   "dark",
+			Dark:   true,
+			Colors: map[string]string{"pageBg": "#101216"},
+		},
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "", Sendable: true}},
+		},
+	})
+	cs.mu.Lock()
+	darkPal := cs.paletteLocked()
+	darkLines, _, _, _ := cs.renderFrameLocked(100, 36)
+	cs.mu.Unlock()
+
+	wantDarkComposer := blendRGB(rgbColor{0x10, 0x12, 0x16}, rgbColor{255, 255, 255}, 0.12).bgSGR()
+	if darkPal.bgComposer != wantDarkComposer {
+		t.Errorf("dark bgComposer = %q, want %q", darkPal.bgComposer, wantDarkComposer)
+	}
+	if darkPal.fgAccent != "\x1b[38;2;99;168;248m" {
+		t.Errorf("dark fgAccent = %q, want #63A8F8", darkPal.fgAccent)
+	}
+	darkJoined := strings.Join(darkLines, "\n")
+	if !containsBraille(darkJoined) {
+		t.Fatalf("expected studio 3D SDF braille watermark in dark theme")
+	}
+	// Verify per-cell truecolor shading emits multiple distinct RGB foregrounds on the watermark.
+	wmColorRe := regexp.MustCompile(`\x1b\[38;2;\d+;\d+;\d+m`)
+	uniqueColors := make(map[string]struct{})
+	for _, m := range wmColorRe.FindAllString(darkJoined, -1) {
+		uniqueColors[m] = struct{}{}
+	}
+	if len(uniqueColors) < 5 {
+		t.Errorf("expected per-cell 3D directional studio shading (>=5 unique RGBs), got %d", len(uniqueColors))
+	}
+
+	// Light theme with custom pageBg (#FFFFFF): composer gets 4% black tint, accent is #1C64C8.
+	_ = cs.Apply(fe.Frame{
+		Theme: &fe.Theme{
+			Name:   "light",
+			Dark:   false,
+			Colors: map[string]string{"pageBg": "#FFFFFF"},
+		},
+	})
+	cs.mu.Lock()
+	lightPal := cs.paletteLocked()
+	lightLines, _, _, _ := cs.renderFrameLocked(100, 36)
+	cs.mu.Unlock()
+
+	wantLightComposer := blendRGB(rgbColor{255, 255, 255}, rgbColor{0, 0, 0}, 0.04).bgSGR()
+	if lightPal.bgComposer != wantLightComposer {
+		t.Errorf("light bgComposer = %q, want %q", lightPal.bgComposer, wantLightComposer)
+	}
+	if lightPal.fgAccent != "\x1b[38;2;28;100;200m" {
+		t.Errorf("light fgAccent = %q, want #1C64C8", lightPal.fgAccent)
+	}
+	if lightPal.bgDiffAdd != bgDiffAddLight || lightPal.bgDiffDel != bgDiffDelLight {
+		t.Errorf("light diff backgrounds = (%q, %q), want (%q, %q)", lightPal.bgDiffAdd, lightPal.bgDiffDel, bgDiffAddLight, bgDiffDelLight)
+	}
+	if !strings.Contains(strings.Join(lightLines, "\n"), wantLightComposer) {
+		t.Errorf("expected light composer band bg %q in rendered frame", wantLightComposer)
+	}
+}
+
+func TestWorkingShimmerRowAndElapsedTimer(t *testing.T) {
+	cs, _ := openTestSession(t, 90, 24, nil)
+
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionDock,
+				ID:     "working",
+				Index:  0,
+				Node: fe.Working{
+					Kind:          fe.WorkingAgent,
+					Message:       "Analyzing code",
+					StartedAt:     time.Now().Add(-4 * time.Second),
+					Interruptible: true,
+				},
+			},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 1, Node: fe.Editor{Sendable: true}},
+		},
+	})
+
+	cs.mu.Lock()
+	lines, _, _, _ := cs.renderFrameLocked(90, 24)
+	cs.mu.Unlock()
+	plain := tui.StripTerminalSequences(strings.Join(lines, "\n"))
+
+	if !strings.Contains(plain, "Analyzing code") {
+		t.Fatalf("expected working message in dock, got:\n%s", plain)
+	}
+	if !strings.Contains(plain, "s • esc to interrupt)") {
+		t.Fatalf("expected elapsed + esc to interrupt hint in working row, got:\n%s", plain)
+	}
+	hasSpinner := false
+	for _, f := range defaultSpinnerFrames {
+		if strings.Contains(plain, f) {
+			hasSpinner = true
+			break
+		}
+	}
+	if !hasSpinner {
+		t.Fatalf("expected braille spinner frame in working row, got:\n%s", plain)
+	}
+}
+
+func TestCodexDiffBgColorsAndPlanUpdateToolCard(t *testing.T) {
+	cs, _ := openTestSession(t, 100, 30, nil)
+
+	_ = cs.Apply(fe.Frame{
+		Theme: &fe.Theme{Name: "dark", Dark: true},
+		Ops: []fe.Op{
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionMain,
+				ID:     "tool.diff",
+				Index:  0,
+				Node: fe.ToolCard{
+					Name:   "edit",
+					Status: fe.ToolDone,
+					Diff: &fe.Diff{
+						Path: "render.go",
+						Text: "@@ -1,2 +1,3 @@\n-oldLine\n+newLine1\n+newLine2\n context",
+					},
+				},
+			},
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionMain,
+				ID:     "tool.plan",
+				Index:  1,
+				Node: fe.ToolCard{
+					Name:   "update_plan",
+					Status: fe.ToolDone,
+					Arguments: map[string]any{
+						"plan": []any{
+							map[string]any{"step": "Design schema", "status": "completed"},
+							map[string]any{"step": "Write tests", "status": "in_progress"},
+							map[string]any{"step": "Ship release", "status": "pending"},
+						},
+					},
+				},
+			},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Sendable: true}},
+		},
+	})
+
+	cs.mu.Lock()
+	darkLines, _, _, _ := cs.renderFrameLocked(100, 30)
+	cs.mu.Unlock()
+	darkRaw := strings.Join(darkLines, "\n")
+	darkPlain := tui.StripTerminalSequences(darkRaw)
+
+	if !strings.Contains(darkPlain, "• Edited render.go (+2 -1)") {
+		t.Errorf("expected diff header '• Edited render.go (+2 -1)', got:\n%s", darkPlain)
+	}
+	if !strings.Contains(darkRaw, bgDiffAddDark) || !strings.Contains(darkRaw, bgDiffDelDark) {
+		t.Errorf("expected dark diff add/del bg SGRs (%q, %q)", bgDiffAddDark, bgDiffDelDark)
+	}
+	for _, want := range []string{"✔ Design schema", "□ Write tests", "□ Ship release"} {
+		if !strings.Contains(darkPlain, want) {
+			t.Errorf("expected plan tool card row %q, got:\n%s", want, darkPlain)
+		}
+	}
+	if !strings.Contains(darkRaw, ansiStrikeDim) {
+		t.Errorf("expected strikethrough dim SGR %q on completed plan step", ansiStrikeDim)
+	}
+
+	// Switch to light theme and verify light diff bg SGRs.
+	_ = cs.Apply(fe.Frame{Theme: &fe.Theme{Name: "light", Dark: false}})
+	cs.mu.Lock()
+	lightLines, _, _, _ := cs.renderFrameLocked(100, 30)
+	cs.mu.Unlock()
+	lightRaw := strings.Join(lightLines, "\n")
+	if !strings.Contains(lightRaw, bgDiffAddLight) || !strings.Contains(lightRaw, bgDiffDelLight) {
+		t.Errorf("expected light diff add/del bg SGRs (%q, %q)", bgDiffAddLight, bgDiffDelLight)
+	}
+}
+
+func TestShiftTabPlanToggleAndLeftAgentsDrawer(t *testing.T) {
+	var buf bytes.Buffer
+	var sent []string
+	sess, err := New().Open(fe.Env{
+		Out:     &buf,
+		Columns: 100,
+		Getenv:  func(string) string { return "" },
+		Send: func(text string) {
+			sent = append(sent, text)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	cs := sess.(*codexSession)
+	t.Cleanup(func() { _ = cs.Close() })
+	cs.mu.Lock()
+	cs.cols = 100
+	cs.rows = 28
+	cs.mu.Unlock()
+
+	state := CodexState{
+		Model:    "gpt-6.1-sol",
+		Effort:   "high",
+		PlanMode: true,
+		Warnings: []string{"sample warning"},
+		ActiveProcs: []ProcSummary{
+			{ID: 1, Command: "go test ./...", Running: true},
+			{ID: 2, Command: "npm run build", Running: false},
+		},
+	}
+	rawJSON, _ := json.Marshal(state)
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "", Sendable: true}},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 1, Node: fe.Footer{
+				ExtensionStatuses: []string{"codex-state:" + string(rawJSON)},
+			}},
+		},
+	})
+
+	// Shift+Tab sends "/plan toggle".
+	if !cs.HandleInput("\x1b[Z") {
+		t.Fatalf("expected Shift+Tab to be handled")
+	}
+	if len(sent) != 1 || sent[0] != "/plan toggle" {
+		t.Fatalf("expected Send('/plan toggle'), got %v", sent)
+	}
+
+	// Footer Line 2 must show Plan mode (shift+tab) even when warnings are also present.
+	cs.mu.Lock()
+	baseLines, _, _, _ := cs.renderFrameLocked(100, 28)
+	cs.mu.Unlock()
+	basePlain := tui.StripTerminalSequences(strings.Join(baseLines, "\n"))
+	if !strings.Contains(basePlain, "Plan mode (shift+tab)") {
+		t.Fatalf("expected Plan mode (shift+tab) in footer, got:\n%s", basePlain)
+	}
+
+	// Left arrow on empty composer opens Agents Overview drawer.
+	if !cs.HandleInput("\x1b[D") {
+		t.Fatalf("expected Left arrow on empty composer to open Agents drawer")
+	}
+	cs.mu.Lock()
+	agentsLines, _, _, _ := cs.renderFrameLocked(100, 28)
+	cs.mu.Unlock()
+	agentsPlain := tui.StripTerminalSequences(strings.Join(agentsLines, "\n"))
+	for _, want := range []string{"Agents", "PiG-Codex (gpt-6.1-sol high)", "● #1 go test ./... (running)", "○ #2 npm run build (idle)"} {
+		if !strings.Contains(agentsPlain, want) {
+			t.Errorf("expected Agents drawer to contain %q, got:\n%s", want, agentsPlain)
+		}
+	}
+
+	// Esc closes Agents drawer.
+	if !cs.HandleInput("\x1b") {
+		t.Fatalf("expected Esc to close Agents drawer")
+	}
+	cs.mu.Lock()
+	closedLines, _, _, _ := cs.renderFrameLocked(100, 28)
+	cs.mu.Unlock()
+	if strings.Contains(tui.StripTerminalSequences(strings.Join(closedLines, "\n")), "#1 go test") {
+		t.Fatalf("expected Agents drawer closed after Esc")
+	}
+}
+
+func TestWarningDeduplicationAcrossWrappedLinesAndMultiLineToast(t *testing.T) {
+	cs, _ := openTestSession(t, 80, 26, nil)
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionMain,
+				ID:     "startup.banner",
+				Index:  0,
+				Node: fe.Lines{Lines: []string{
+					"[Skill warnings]",
+					"  skill-alpha failed because",
+					"  frontmatter was wrapped across",
+					"  three terminal lines",
+					"",
+				}},
+			},
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionMain,
+				ID:     "toast.1",
+				Index:  1,
+				Node: fe.Toast{
+					Level: fe.ToastInfo,
+					Text:  "Line one of toast\nLine two of toast",
+				},
+			},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Sendable: true}},
+		},
+	})
+
+	cs.mu.Lock()
+	warns := cs.activeWarningsLocked()
+	lines, _, _, _ := cs.renderFrameLocked(80, 26)
+	cs.mu.Unlock()
+
+	if len(warns) != 1 {
+		t.Fatalf("expected wrapped warning block joined into 1 warning, got %d: %v", len(warns), warns)
+	}
+	plain := tui.StripTerminalSequences(strings.Join(lines, "\n"))
+	if !strings.Contains(plain, "Line one of toast") || !strings.Contains(plain, "Line two of toast") {
+		t.Fatalf("expected both lines of multi-line toast rendered, got:\n%s", plain)
 	}
 }
