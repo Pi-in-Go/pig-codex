@@ -537,13 +537,18 @@ func (s *codexRuntime) execCommandTool(ctx sdk.Context, params map[string]any) (
 	if err != nil {
 		return sdk.ToolResult{Content: "error running exec_command: " + err.Error(), IsError: true}, nil
 	}
-	// Upstream on-failure escalation path (codex-rs/core/src/tools/orchestrator.rs:367-490):
+	// Upstream on-failure escalation path (codex-rs/core/src/tools/orchestrator.rs:367-516,
+	// build_denial_reason_from_output:581-585):
 	// if a sandboxed command fails with a sandbox denial under approval_policy = on-failure,
-	// prompt the user and retry outside the sandbox if approved.
+	// prompt the user with "command failed; retry without sandbox?" and retry outside the sandbox
+	// if approved. Cache the retry decision under SandboxPermissions="require_escalated" so
+	// session approval covers future escalated retries of this command.
 	if !bypassSandbox && HasOSSandbox() && pol == ApprovalOnFailure && !res.Running && looksLikeSandboxDenial(res.ExitCode, res.Output) {
 		prefixRule := stringSliceParam(params["prefix_rule"])
-		retryReason := fmt.Sprintf("Command failed inside %s sandbox (exit %d); retry outside sandbox?", sb, res.ExitCode)
-		if blocked, _ := s.promptExecApproval(ctx, execKey, cmdStr, retryReason, prefixRule, params["additional_permissions"] != nil); !blocked {
+		retryReason := "command failed; retry without sandbox?"
+		retryKey := execKey
+		retryKey.SandboxPermissions = "require_escalated"
+		if blocked, _ := s.promptExecApproval(ctx, retryKey, cmdStr, retryReason, prefixRule, params["additional_permissions"] != nil); !blocked {
 			retryOpts := startOpts
 			retryCfg := *sbCfg
 			retryCfg.Bypass = true

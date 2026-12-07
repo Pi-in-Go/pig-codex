@@ -349,10 +349,21 @@ func TestRunShellCommandTimeoutAndSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("execManager echo: %v", err)
 	}
-	if res.ExitCode != 0 || !strings.Contains(res.Output, "hello-codex") {
-		t.Fatalf("unexpected echo result: %+v", res)
+	// On a heavily loaded host the sandbox's first launch may exceed the initial
+	// yield; poll the session to completion rather than lengthening the default yield.
+	out := res.Output
+	deadline := time.Now().Add(30 * time.Second)
+	for res.Running && time.Now().Before(deadline) {
+		pollRes, pollErr := mgr.writeStdin(context.Background(), res.SessionID, "", 5000, 0)
+		if pollErr != nil {
+			t.Fatalf("execManager echo poll: %v", pollErr)
+		}
+		out += pollRes.Output
+		res = pollRes
 	}
-
+	if res.Running || res.ExitCode != 0 || !strings.Contains(out, "hello-codex") {
+		t.Fatalf("unexpected echo result: running=%v exit=%d output=%q", res.Running, res.ExitCode, out)
+	}
 	sleepCmd := "sleep 5"
 	if runtime.GOOS == "windows" {
 		sleepCmd = "ping -n 6 127.0.0.1 >NUL"

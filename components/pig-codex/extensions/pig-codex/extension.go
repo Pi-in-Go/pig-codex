@@ -519,6 +519,12 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		{"config", "configure Codex preferences", "pig-codex does not provide /config (use /debug-config, /permissions, /statusline, /theme, or /effort)."},
 		{"memories", "configure memory use and generation", "pig-codex does not provide /memories (server-side memories are not supported)."},
 		{"feedback", "send logs to maintainers", "pig-codex does not provide /feedback (OpenAI feedback uploads are not supported)."},
+		{"vim", "toggle Vim mode for the composer", "pig-codex does not provide /vim (Vim modal editing is not supported)."},
+		{"presets", "run or save reusable prompts and slash commands", "pig-codex does not provide /presets (prompt presets are not supported)."},
+		{"usage", "view account usage or use a usage limit reset", "pig-codex does not provide /usage (OpenAI account usage is not supported)."},
+		{"apps", "manage apps", "pig-codex does not provide /apps (Codex apps/connectors are not supported)."},
+		{"daemon", "Manage the local background server", "pig-codex does not provide /daemon (app-server background daemon is not supported)."},
+		{"mention", "mention a file", "pig-codex does not provide /mention (type @ in the composer to mention files)."},
 	} {
 		u := unsupported
 		ext.Command(u.name, u.desc, func(ctx sdk.Context, _ string) error {
@@ -1533,11 +1539,15 @@ func (s *codexRuntime) cmdClear(ctx sdk.Context) error {
 	}
 	s.mu.Lock()
 	s.plan = nil
+	s.planMode = false
 	s.linkedCodex = nil
 	s.mu.Unlock()
-	s.refreshSessions(ctx)
-	s.publishState(ctx)
-	return sendCommandOutput(ctx, "Started a fresh session.")
+	if s.approvals != nil {
+		s.approvals.resetSession()
+	}
+	// Do not call ctx methods after ctx.NewSession() because the session ctx is replaced;
+	// EventSessionStart on the new session refreshes sessions and publishes state.
+	return nil
 }
 
 func (s *codexRuntime) cmdExit(ctx sdk.Context) error {

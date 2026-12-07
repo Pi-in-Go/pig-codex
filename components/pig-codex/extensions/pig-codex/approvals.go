@@ -306,16 +306,23 @@ func (a *approvalStore) isCommandApproved(key ExecApprovalKey) bool {
 	if a.sessionCommands[key.cacheKey()] {
 		return true
 	}
-	tokens := strings.Fields(key.Command)
-	if len(tokens) == 0 {
+	segments := splitShellSegmentsForPrefixCheck(key.Command)
+	if len(segments) == 0 {
 		return false
 	}
-	for _, prefix := range a.allowedPrefixes {
-		if matchesPrefix(tokens, prefix) {
-			return true
+	for _, seg := range segments {
+		segMatched := false
+		for _, prefix := range a.allowedPrefixes {
+			if matchesPrefix(seg, prefix) {
+				segMatched = true
+				break
+			}
+		}
+		if !segMatched {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // isPatchApprovedForSession returns true iff paths is non-empty and EVERY
@@ -469,6 +476,177 @@ func containsPrefix(list [][]string, target []string) bool {
 	return false
 }
 
+// bannedPrefixSuggestions mirrors codex-rs/core/src/exec_policy.rs:64-153
+// (BANNED_PREFIX_SUGGESTIONS): shells, script interpreters, and broad
+// launchers that must never be offered or persisted as a reusable allow prefix.
+var bannedPrefixSuggestions = [][]string{
+	{"/bin/bash"}, {"/bin/bash", "-c"}, {"/bin/bash", "-lc"},
+	{"/bin/sh"}, {"/bin/sh", "-c"}, {"/bin/sh", "-lc"},
+	{"/bin/zsh"}, {"/bin/zsh", "-c"}, {"/bin/zsh", "-lc"},
+	{"Rscript"},
+	{"bash"}, {"bash", "-c"}, {"bash", "-lc"},
+	{"bun"}, {"bun", "-e"}, {"bun", "run"},
+	{"cmd"}, {"cmd", "/c"}, {"cmd", "/k"},
+	{"cmd.exe"}, {"cmd.exe", "/c"}, {"cmd.exe", "/k"},
+	{"dash"}, {"dash", "-c"},
+	{"deno"}, {"deno", "eval"},
+	{"env"},
+	{"fish"}, {"fish", "-c"},
+	{"git"},
+	{"julia"}, {"julia", "-e"},
+	{"ksh"}, {"ksh", "-c"},
+	{"lua"}, {"lua", "-e"},
+	{"node"}, {"node", "-e"},
+	{"nodejs"}, {"nodejs", "-e"},
+	{"npm", "run"},
+	{"osascript"},
+	{"perl"}, {"perl", "-e"},
+	{"php"}, {"php", "-r"},
+	{"pnpm", "run"},
+	{"powershell"}, {"powershell", "-Command"}, {"powershell", "-EncodedCommand"}, {"powershell", "-File"}, {"powershell", "-c"},
+	{"powershell.exe"}, {"powershell.exe", "-Command"}, {"powershell.exe", "-EncodedCommand"}, {"powershell.exe", "-File"}, {"powershell.exe", "-c"},
+	{"pwsh"}, {"pwsh", "-Command"}, {"pwsh", "-EncodedCommand"}, {"pwsh", "-File"}, {"pwsh", "-c"}, {"pwsh", "-e"}, {"pwsh", "-ec"}, {"pwsh", "-f"},
+	{"py"}, {"py", "-3"}, {"pypy"}, {"pypy3"},
+	{"python"}, {"python", "-"}, {"python", "-c"},
+	{"python3"}, {"python3", "-"}, {"python3", "-c"},
+	{"pythonw"}, {"pyw"},
+	{"rm"},
+	{"ruby"}, {"ruby", "-e"},
+	{"sh"}, {"sh", "-c"}, {"sh", "-lc"},
+	{"sudo"},
+	{"yarn", "run"},
+	{"zsh"}, {"zsh", "-c"}, {"zsh", "-lc"},
+}
+
+// IsBannedPrefixSuggestion reports whether prefix matches upstream's
+// BANNED_PREFIX_SUGGESTIONS (codex-rs/core/src/exec_policy.rs:64-153,1080-1088).
+func IsBannedPrefixSuggestion(prefix []string) bool {
+	if len(prefix) == 0 {
+		return true
+	}
+	for _, banned := range bannedPrefixSuggestions {
+		if slices.Equal(prefix, banned) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsValidPrefixRuleForCommand mirrors codex-rs/core/src/exec_policy.rs:1068-1130:
+// a prefix rule is offered only when non-empty, not in BANNED_PREFIX_SUGGESTIONS,
+// and every plain command segment in cmd matches the prefix (rejecting compound
+// commands whose other segments are not covered by the prefix).
+func IsValidPrefixRuleForCommand(prefix []string, cmd string) bool {
+	if IsBannedPrefixSuggestion(prefix) {
+		return false
+	}
+	segments := splitShellSegmentsForPrefixCheck(cmd)
+	if len(segments) == 0 {
+		return false
+	}
+	for _, seg := range segments {
+		if !matchesPrefix(seg, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
+// splitShellSegmentsForPrefixCheck splits a shell command into plain argv segments
+// at unquoted &&, ||, ;, |, or newline operators. Unparseable shell constructs
+// (subshells, backticks, command substitution) return nil so a prefix rule cannot
+// bypass them (matching parse_shell_lc_plain_commands).
+func splitShellSegmentsForPrefixCheck(cmd string) [][]string {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.Contains(trimmed, "$(") || strings.Contains(trimmed, "`") {
+		return nil
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) >= 3 && (fields[1] == "-c" || fields[1] == "-lc") {
+		base := filepath.Base(fields[0])
+		if base == "sh" || base == "bash" || base == "zsh" || base == "dash" {
+			if idx := strings.Index(trimmed, fields[1]); idx >= 0 {
+				inner := strings.TrimSpace(trimmed[idx+len(fields[1]):])
+				if len(inner) >= 2 && ((inner[0] == '\'' && inner[len(inner)-1] == '\'') || (inner[0] == '"' && inner[len(inner)-1] == '"')) {
+					trimmed = inner[1 : len(inner)-1]
+				}
+			}
+		}
+	}
+	var segments [][]string
+	var cur []string
+	var tok strings.Builder
+	inSingle := false
+	inDouble := false
+	flushTok := func() {
+		if tok.Len() > 0 {
+			cur = append(cur, tok.String())
+			tok.Reset()
+		}
+	}
+	flushSeg := func() {
+		flushTok()
+		if len(cur) > 0 {
+			segments = append(segments, cur)
+			cur = nil
+		}
+	}
+	for i := 0; i < len(trimmed); i++ {
+		ch := trimmed[i]
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+			} else {
+				tok.WriteByte(ch)
+			}
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < len(trimmed) {
+				i++
+				tok.WriteByte(trimmed[i])
+				continue
+			}
+			if ch == '"' {
+				inDouble = false
+			} else {
+				tok.WriteByte(ch)
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case ' ', '\t':
+			flushTok()
+		case ';', '\n':
+			flushSeg()
+		case '&':
+			if i+1 < len(trimmed) && trimmed[i+1] == '&' {
+				i++
+			}
+			flushSeg()
+		case '|':
+			if i+1 < len(trimmed) && trimmed[i+1] == '|' {
+				i++
+			}
+			flushSeg()
+		default:
+			tok.WriteByte(ch)
+		}
+	}
+	if inSingle || inDouble {
+		return nil
+	}
+	flushSeg()
+	return segments
+}
+
 // DefaultPigRulesPath derives the Pig-owned execpolicy rules path next to PigConfigPath
 // (never writing under ~/.codex/config.toml).
 func DefaultPigRulesPath(pigConfigPath string) string {
@@ -503,7 +681,7 @@ func (s *codexRuntime) promptExecApproval(
 	var entries []choiceEntry
 	entries = append(entries, choiceEntry{label: ApprovalOptYesProceed, shortcut: "(y)", kind: "accept"})
 	hasPrefix := false
-	if len(prefixRule) > 0 {
+	if len(prefixRule) > 0 && IsValidPrefixRuleForCommand(prefixRule, cmd) {
 		prefixLabel := ApprovalPrefixOptionLabel(prefixRule)
 		if !strings.ContainsAny(prefixLabel, "\r\n") {
 			entries = append(entries, choiceEntry{label: prefixLabel, shortcut: "(p)", kind: "prefix"})

@@ -1249,6 +1249,9 @@ func TestRealOSSandboxNetworkAccess(t *testing.T) {
 		t.Skipf("real OS sandbox network test skipped on %s", runtime.GOOS)
 	}
 	if !HasOSSandbox() {
+		if os.Getenv("PIG_CODEX_REQUIRE_OS_SANDBOX") == "1" {
+			t.Fatalf("no OS sandbox backend available on %s (PIG_CODEX_REQUIRE_OS_SANDBOX=1)", runtime.GOOS)
+		}
 		t.Skipf("no OS sandbox backend available on %s", runtime.GOOS)
 	}
 
@@ -1346,6 +1349,9 @@ func TestRealOSSandboxWritableRootsAndProtectedPaths(t *testing.T) {
 		t.Skipf("real OS sandbox writable-roots test skipped on %s", runtime.GOOS)
 	}
 	if !HasOSSandbox() {
+		if os.Getenv("PIG_CODEX_REQUIRE_OS_SANDBOX") == "1" {
+			t.Fatalf("no OS sandbox backend available on %s (PIG_CODEX_REQUIRE_OS_SANDBOX=1)", runtime.GOOS)
+		}
 		t.Skipf("no OS sandbox backend available on %s", runtime.GOOS)
 	}
 
@@ -1471,6 +1477,286 @@ func TestRealOSSandboxWritableRootsAndProtectedPaths(t *testing.T) {
 			len(cfg.SandboxWorkspaceWrite.WritableRoots) != 1 ||
 			cfg.SandboxWorkspaceWrite.WritableRoots[0] != extraRoot {
 			t.Fatalf("unexpected parsed SandboxWorkspaceWrite: %+v", cfg.SandboxWorkspaceWrite)
+		}
+	})
+}
+
+// TestRealEscalationMatrix exercises a real command blocked by the OS sandbox
+// (writing to a file outside the workspace under HOME) across every approval
+// policy (never, on-request, on-failure, untrusted) and each user answer
+// (approve once, approve for session, cancel), checking whether a prompt was
+// shown, the tool outcome, and whether the file exists on disk.
+func TestRealEscalationMatrix(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skipf("real OS sandbox escalation test skipped on %s", runtime.GOOS)
+	}
+	if !HasOSSandbox() {
+		if os.Getenv("PIG_CODEX_REQUIRE_OS_SANDBOX") == "1" {
+			t.Fatalf("no OS sandbox backend available on %s (PIG_CODEX_REQUIRE_OS_SANDBOX=1)", runtime.GOOS)
+		}
+		t.Skipf("no OS sandbox backend available on %s", runtime.GOOS)
+	}
+
+	homeDir, err := os.UserHomeDir()
+	if err != nil || homeDir == "" {
+		t.Skip("no HOME directory available")
+	}
+	baseDir, err := os.MkdirTemp(homeDir, ".pig-codex-esc-*")
+	if err != nil {
+		t.Fatalf("create base dir under HOME: %v", err)
+	}
+	defer os.RemoveAll(baseDir)
+
+	ws := filepath.Join(baseDir, "ws")
+	outside := filepath.Join(baseDir, "outside")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PIG_CODEX_CONFIG", filepath.Join(baseDir, "pig-config.json"))
+	t.Setenv("CODEX_HOME", filepath.Join(baseDir, "codex-home"))
+
+	type escCase struct {
+		name           string
+		policy         ApprovalPolicy
+		escalated      bool
+		selectReply    any
+		wantPrompted   bool
+		wantPromptSub  string
+		wantFileExists bool
+		repeatForCache bool // run identical command a second time to verify session cache
+	}
+	cases := []escCase{
+		{
+			name:           "never_no_escalation_blocked_by_sandbox",
+			policy:         ApprovalNever,
+			escalated:      false,
+			wantPrompted:   false,
+			wantFileExists: false,
+		},
+		{
+			name:           "never_require_escalated_rejected_no_prompt",
+			policy:         ApprovalNever,
+			escalated:      true,
+			wantPrompted:   false,
+			wantFileExists: false,
+		},
+		{
+			name:           "on_request_non_escalated_fails_in_sandbox_no_retry_prompt",
+			policy:         ApprovalOnRequest,
+			escalated:      false,
+			wantPrompted:   false,
+			wantFileExists: false,
+		},
+		{
+			name:           "on_request_require_escalated_approve_once",
+			policy:         ApprovalOnRequest,
+			escalated:      true,
+			selectReply:    "1. Yes, proceed (y)",
+			wantPrompted:   true,
+			wantPromptSub:  "Would you like to run the following command?",
+			wantFileExists: true,
+		},
+		{
+			name:           "on_request_require_escalated_approve_session_caches",
+			policy:         ApprovalOnRequest,
+			escalated:      true,
+			selectReply:    "2. Yes, and don't ask again for this command in this session (a)",
+			wantPrompted:   true,
+			wantPromptSub:  "Would you like to run the following command?",
+			wantFileExists: true,
+			repeatForCache: true,
+		},
+		{
+			name:           "on_request_require_escalated_cancel",
+			policy:         ApprovalOnRequest,
+			escalated:      true,
+			selectReply:    nil,
+			wantPrompted:   true,
+			wantPromptSub:  "Would you like to run the following command?",
+			wantFileExists: false,
+		},
+		{
+			name:           "on_failure_retry_approve_once",
+			policy:         ApprovalOnFailure,
+			escalated:      false,
+			selectReply:    "1. Yes, proceed (y)",
+			wantPrompted:   true,
+			wantPromptSub:  "command failed; retry without sandbox?",
+			wantFileExists: true,
+		},
+		{
+			name:           "on_failure_retry_approve_session_caches",
+			policy:         ApprovalOnFailure,
+			escalated:      false,
+			selectReply:    "2. Yes, and don't ask again for this command in this session (a)",
+			wantPrompted:   true,
+			wantPromptSub:  "command failed; retry without sandbox?",
+			wantFileExists: true,
+			repeatForCache: true,
+		},
+		{
+			name:           "on_failure_retry_cancel",
+			policy:         ApprovalOnFailure,
+			escalated:      false,
+			selectReply:    nil,
+			wantPrompted:   true,
+			wantPromptSub:  "command failed; retry without sandbox?",
+			wantFileExists: false,
+		},
+		{
+			name:           "untrusted_require_escalated_approve_once",
+			policy:         ApprovalUntrusted,
+			escalated:      true,
+			selectReply:    "1. Yes, proceed (y)",
+			wantPrompted:   true,
+			wantPromptSub:  "Would you like to run the following command?",
+			wantFileExists: true,
+		},
+		{
+			name:           "untrusted_require_escalated_cancel",
+			policy:         ApprovalUntrusted,
+			escalated:      true,
+			selectReply:    nil,
+			wantPrompted:   true,
+			wantPromptSub:  "Would you like to run the following command?",
+			wantFileExists: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, cleanup := startExtensionHarness(t, ws)
+			defer cleanup()
+
+			h.sendRequest("set-pol", map[string]any{"method": "command", "tool": "approvals", "args": string(tc.policy)})
+			h.sendRequest("set-sb", map[string]any{"method": "command", "tool": "sandbox", "args": string(SandboxWorkspaceWrite)})
+
+			target := filepath.Join(outside, tc.name+".txt")
+			_ = os.Remove(target)
+			cmd := "echo esc-ok > " + target
+			input := map[string]any{"cmd": cmd, "login": false}
+			if tc.escalated {
+				input["sandbox_permissions"] = "require_escalated"
+				input["justification"] = "need outside write"
+			}
+			h.mu.Lock()
+			h.selectCalls = 0
+			h.lastSelectTitle = ""
+			h.selectQueue = []any{tc.selectReply}
+			h.mu.Unlock()
+
+			h.sendRequest("run-1", map[string]any{"method": "tool_call", "tool": "exec_command", "tool_call_id": "esc-1", "args": input})
+
+			h.mu.Lock()
+			calls := h.selectCalls
+			title := h.lastSelectTitle
+			h.mu.Unlock()
+			if (calls > 0) != tc.wantPrompted {
+				t.Fatalf("prompted=%v (calls=%d), want %v", calls > 0, calls, tc.wantPrompted)
+			}
+			if tc.wantPromptSub != "" && !strings.Contains(title, tc.wantPromptSub) {
+				t.Fatalf("prompt title %q missing %q", title, tc.wantPromptSub)
+			}
+			_, statErr := os.Stat(target)
+			if gotExists := (statErr == nil); gotExists != tc.wantFileExists {
+				t.Fatalf("file %s exists=%v, want %v", target, gotExists, tc.wantFileExists)
+			}
+
+			if tc.repeatForCache {
+				_ = os.Remove(target)
+				h.mu.Lock()
+				h.selectCalls = 0
+				h.selectQueue = nil
+				h.mu.Unlock()
+				h.sendRequest("run-2", map[string]any{"method": "tool_call", "tool": "exec_command", "tool_call_id": "esc-2", "args": input})
+				h.mu.Lock()
+				calls2 := h.selectCalls
+				h.mu.Unlock()
+				if calls2 != 0 {
+					t.Fatalf("expected second run to hit session approval cache without prompting, got %d prompts", calls2)
+				}
+				if _, err := os.Stat(target); err != nil {
+					t.Fatalf("expected second run to write %s: %v", target, err)
+				}
+			}
+		})
+	}
+}
+
+// TestSavedApprovalAndPrefixRuleParity15Cases verifies 15 cases of exact session
+// approval scoping, prefix_rule validation (BANNED_PREFIX_SUGGESTIONS), and
+// multi-segment shell matching against upstream codex-rs/core/src/exec_policy.rs:64-153,
+// 1068-1130 and core/src/tools/approvals.rs:285-303.
+func TestSavedApprovalAndPrefixRuleParity15Cases(t *testing.T) {
+	rootA := t.TempDir()
+	rootB := t.TempDir()
+
+	t.Run("prefix_suggestion_validation_cases", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			prefix []string
+			cmd    string
+			want   bool
+		}{
+			{"1_allow_git_status", []string{"git", "status"}, "git status --short", true},
+			{"2_allow_cargo_test", []string{"cargo", "test"}, "cargo test --lib", true},
+			{"3_ban_bare_git", []string{"git"}, "git push origin main", false},
+			{"4_ban_bash", []string{"bash"}, "bash script.sh", false},
+			{"5_ban_bash_lc", []string{"bash", "-lc"}, "bash -lc 'echo hi'", false},
+			{"6_ban_sh_c", []string{"sh", "-c"}, "sh -c 'ls'", false},
+			{"7_ban_python3_c", []string{"python3", "-c"}, "python3 -c 'print(1)'", false},
+			{"8_ban_rm", []string{"rm"}, "rm -f foo", false},
+			{"9_ban_sudo", []string{"sudo"}, "sudo ls", false},
+			{"10_ban_npm_run", []string{"npm", "run"}, "npm run build", false},
+			{"11_reject_compound_unmatched_second", []string{"git", "status"}, "git status && rm -rf /tmp/x", false},
+			{"12_reject_command_substitution", []string{"echo"}, "echo $(id)", false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := IsValidPrefixRuleForCommand(tc.prefix, tc.cmd); got != tc.want {
+					t.Fatalf("IsValidPrefixRuleForCommand(%v, %q) = %v, want %v", tc.prefix, tc.cmd, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("session_and_prefix_scope_cases", func(t *testing.T) {
+		store := newApprovalStore()
+		keyA := BuildExecApprovalKey(rootA, "git status", map[string]any{"tty": false, "sandbox_permissions": "require_escalated"})
+		store.approveCommandForSession(keyA)
+
+		// 13: Different cwd must NOT be covered by session approval.
+		keyDiffCwd := BuildExecApprovalKey(rootB, "git status", map[string]any{"tty": false, "sandbox_permissions": "require_escalated"})
+		if store.isCommandApproved(keyDiffCwd) {
+			t.Fatalf("case 13: session approval leaked across different cwd")
+		}
+
+		// 14: Different sandbox_permissions must NOT be covered by session approval.
+		keyDiffPerms := BuildExecApprovalKey(rootA, "git status", map[string]any{"tty": false, "sandbox_permissions": "use_default"})
+		if store.isCommandApproved(keyDiffPerms) {
+			t.Fatalf("case 14: session approval leaked across sandbox_permissions")
+		}
+
+		// 15: Saved prefix rule ["cargo", "test"] covers "cargo test --all" but NOT "cargo test && rm -rf /tmp/x".
+		rulesFile := filepath.Join(t.TempDir(), "rules", "default.rules")
+		store.setRulesFilePath(rulesFile)
+		if err := store.approvePrefixRule([]string{"cargo", "test"}); err != nil {
+			t.Fatalf("approvePrefixRule: %v", err)
+		}
+		if !store.isCommandApproved(BuildExecApprovalKey(rootA, "cargo test --all", nil)) {
+			t.Fatalf("case 15a: prefix rule should approve matching single command")
+		}
+		if store.isCommandApproved(BuildExecApprovalKey(rootA, "cargo test && rm -rf /tmp/x", nil)) {
+			t.Fatalf("case 15b: prefix rule must NOT approve compound command with unmatched second segment")
+		}
+		// Verify persistence on disk and reload into fresh store.
+		reloaded := newApprovalStore()
+		reloaded.loadRulesFromFile(rulesFile)
+		if !reloaded.isCommandApproved(BuildExecApprovalKey(rootA, "cargo test --lib", nil)) {
+			t.Fatalf("case 15c: reloaded prefix rule from default.rules did not match")
 		}
 	})
 }

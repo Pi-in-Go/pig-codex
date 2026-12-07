@@ -1,4 +1,4 @@
-# Pig-Codex Parity Scoreboard (Pass 20)
+# Pig-Codex Parity Scoreboard (Pass 21)
 
 - **Pass 5 (47 static/picker/slash scenarios)**: 15/47 identical (442 diff lines)
 - **Pass 7 (+12 live-turn & approval scenarios)**: 17/61 identical (497 diff lines)
@@ -14,6 +14,7 @@
 - **Pass 18 (Round 18 offline plugin record, shell matrix, Command Center)**: 33/61 original (296 diff), 33/71 total (504 diff)
 - **Pass 19 (Round 19 real apply_patch catalog, dangerous-cmd & Windows tests, honest notices)**: **35/61 identical (282 diff lines) on original 61; 35/71 identical (445 diff lines across 71 scenarios)**
 - **Pass 20 (Round 22 patch preview, net/roots sandbox, screens, +10 scenarios)**: **38/61 identical (209 diff lines) on original 61; 38/81 identical (431 diff lines across 81 scenarios)**
+- **Pass 21 (Round 23 flaky fix, Linux CI sandbox guard, escalation matrix, 15-case prefix parity, pass22 honest notices & /clear fix)**: **38/61 identical (209 diff lines) on original 61; 38/81 identical (400 diff lines across 81 scenarios)**
 
 Normalization strips ANSI escapes, rule borders, braille welcome art, version/model/tmp-path strings, and measured elapsed durations (`[DUR]`) in `Worked for` lines; elapsed times are measured live, never frozen.
 
@@ -91,12 +92,12 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass17` | `key_plan_shift_tab` | 4 | diff |
 | `pass17` | `key_warnings_f2` | 7 | diff |
 | `pass22` | `cmd_apps` | 5 | diff |
-| `pass22` | `cmd_clear` | 9 | diff |
-| `pass22` | `cmd_daemon` | 13 | diff |
-| `pass22` | `cmd_mention` | 9 | diff |
+| `pass22` | `cmd_clear` | 5 | diff |
+| `pass22` | `cmd_daemon` | 6 | diff |
+| `pass22` | `cmd_mention` | 6 | diff |
 | `pass22` | `cmd_new` | 6 | diff |
-| `pass22` | `cmd_presets` | 13 | diff |
-| `pass22` | `cmd_usage` | 9 | diff |
-| `pass22` | `cmd_vim` | 12 | diff |
+| `pass22` | `cmd_presets` | 6 | diff |
+| `pass22` | `cmd_usage` | 6 | diff |
+| `pass22` | `cmd_vim` | 5 | diff |
 | `pass22` | `key_history_ctrl_r` | 1 | diff |
 | `pass22` | `key_transcript_ctrl_t` | 1 | diff |

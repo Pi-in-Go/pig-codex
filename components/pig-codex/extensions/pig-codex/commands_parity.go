@@ -61,15 +61,8 @@ func (s *codexRuntime) cmdNew(ctx sdk.Context, args string) error {
 	if s.approvals != nil {
 		s.approvals.resetSession()
 	}
-	s.refreshSessions(ctx)
-	s.publishState(ctx)
-	if prompt := strings.TrimSpace(args); prompt != "" {
-		if err := ctx.SendUserMessage(prompt, ""); err != nil {
-			return sendCommandOutput(ctx, fmt.Sprintf("Started new chat, but failed to send prompt: %v", err))
-		}
-		return nil
-	}
-	return sendCommandOutput(ctx, "Started a new chat.")
+	// Do not use ctx after ctx.NewSession(); EventSessionStart publishes state.
+	return nil
 }
 
 func (s *codexRuntime) cmdFork(ctx sdk.Context, args string) error {
