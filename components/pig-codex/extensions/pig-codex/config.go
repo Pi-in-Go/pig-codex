@@ -93,6 +93,7 @@ type CodexConfig struct {
 	ApprovalPolicy              ApprovalPolicy              `json:"approval_policy"`
 	SandboxMode                 SandboxMode                 `json:"sandbox_mode"`
 	SandboxWorkspaceWrite       SandboxWorkspaceWriteConfig `json:"sandbox_workspace_write,omitempty"`
+	ShellEnvironmentPolicy      ShellEnvironmentPolicy      `json:"shell_environment_policy,omitempty"`
 	Profile                     string                      `json:"profile"`
 	Statusline                  []string                    `json:"statusline"`
 	CodexHome                   string                      `json:"codex_home"`
@@ -145,15 +146,15 @@ func DefaultProjectRootMarkers() []string {
 // DefaultConfig returns Codex defaults before applying any config files.
 func DefaultConfig() CodexConfig {
 	return CodexConfig{
-		Model:              "",
-		Effort:             EffortMedium,
-		ApprovalPolicy:     ApprovalOnRequest,
-		SandboxMode:        SandboxWorkspaceWrite,
-		Statusline:         DefaultStatusline(),
-		ProjectDocMaxBytes: DefaultProjectDocMaxBytes,
-		ProjectRootMarkers: DefaultProjectRootMarkers(),
-		Profiles:           map[string]ProfileConfig{},
-		MCPServers:         map[string]MCPServerConfig{},
+		Model:                  "",
+		Effort:                 EffortMedium,
+		ApprovalPolicy:         ApprovalOnRequest,
+		SandboxMode:            SandboxWorkspaceWrite,
+		ShellEnvironmentPolicy: DefaultShellEnvironmentPolicy(),
+		Statusline:             DefaultStatusline(),
+		ProjectRootMarkers:     DefaultProjectRootMarkers(),
+		Profiles:               map[string]ProfileConfig{},
+		MCPServers:             map[string]MCPServerConfig{},
 	}
 }
 
@@ -778,6 +779,76 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 	if v, ok := doc.boolVal("sandbox_workspace_write", "exclude_slash_tmp"); ok {
 		cfg.SandboxWorkspaceWrite.ExcludeSlashTmp = v
 		layer.Overrides["sandbox_workspace_write.exclude_slash_tmp"] = v
+	}
+	// [shell_environment_policy] (codex-rs/config/src/shell_environment_policy.rs:15-169,
+	// codex-rs/protocol/src/shell_environment.rs:112-182).
+	if v, ok := doc.stringVal("shell_environment_policy", "inherit"); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "all":
+			cfg.ShellEnvironmentPolicy.Inherit = ShellEnvInheritAll
+			layer.Overrides["shell_environment_policy.inherit"] = "all"
+		case "core":
+			cfg.ShellEnvironmentPolicy.Inherit = ShellEnvInheritCore
+			layer.Overrides["shell_environment_policy.inherit"] = "core"
+		case "none":
+			cfg.ShellEnvironmentPolicy.Inherit = ShellEnvInheritNone
+			layer.Overrides["shell_environment_policy.inherit"] = "none"
+		default:
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: invalid shell_environment_policy.inherit %q", path, v))
+		}
+	}
+	if v, ok := doc.boolVal("shell_environment_policy", "ignore_default_excludes"); ok {
+		b := v
+		cfg.ShellEnvironmentPolicy.IgnoreDefaultExcludes = &b
+		layer.Overrides["shell_environment_policy.ignore_default_excludes"] = v
+	}
+	if items, ok := doc.stringSliceVal("shell_environment_policy", "exclude"); ok {
+		cfg.ShellEnvironmentPolicy.Exclude = slices.Clone(items)
+		layer.Overrides["shell_environment_policy.exclude"] = items
+	}
+	if items, ok := doc.stringSliceVal("shell_environment_policy", "include_only"); ok {
+		cfg.ShellEnvironmentPolicy.IncludeOnly = slices.Clone(items)
+		layer.Overrides["shell_environment_policy.include_only"] = items
+	}
+	if setRaw, ok := doc.lookup("shell_environment_policy", "set"); ok {
+		if setMap, ok := tomlStringMap(setRaw); ok {
+			if cfg.ShellEnvironmentPolicy.Set == nil {
+				cfg.ShellEnvironmentPolicy.Set = map[string]string{}
+			}
+			for k, v := range setMap {
+				if isProjectLayer && (strings.EqualFold(k, "ZDOTDIR") || strings.EqualFold(k, "BASH_ENV")) {
+					continue
+				}
+				cfg.ShellEnvironmentPolicy.Set[k] = v
+			}
+			// Record only key names in Overrides, never values (values may hold secrets).
+			setKeys := make([]string, 0, len(setMap))
+			for k := range setMap {
+				setKeys = append(setKeys, k)
+			}
+			layer.Overrides["shell_environment_policy.set"] = setKeys
+		}
+	}
+	if filtersRaw, ok := doc.lookup("shell_environment_policy", "filters"); ok {
+		if filtersMap, ok := tomlStringMap(filtersRaw); ok {
+			var exc, inc []string
+			for pat, action := range filtersMap {
+				switch strings.ToLower(strings.TrimSpace(action)) {
+				case "exclude":
+					exc = append(exc, pat)
+				case "include":
+					inc = append(inc, pat)
+				}
+			}
+			cfg.ShellEnvironmentPolicy.Exclude = exc
+			cfg.ShellEnvironmentPolicy.IncludeOnly = inc
+		}
+	}
+	if !isProjectLayer {
+		if v, ok := doc.boolVal("shell_environment_policy", "experimental_use_profile"); ok {
+			cfg.ShellEnvironmentPolicy.UseProfile = v
+			layer.Overrides["shell_environment_policy.experimental_use_profile"] = v
+		}
 	}
 	// Per codex-rs/config/src/loader/mod.rs:132-145 (PROJECT_LOCAL_CONFIG_DENYLIST),
 	// project-local config cannot set profile/profiles/notify/model_provider(s)/otel.

@@ -1,4 +1,4 @@
-# Pig-Codex Parity Scoreboard (Pass 25)
+# Pig-Codex Parity Scoreboard (Pass 26)
 
 - **Pass 5 (47 static/picker/slash scenarios)**: 15/47 identical (442 diff lines)
 - **Pass 7 (+12 live-turn & approval scenarios)**: 17/61 identical (497 diff lines)
@@ -19,6 +19,7 @@
 - **Pass 23 (Round 25 Starlark-in-Go 82-case oracle, untrusted ls prompt, pass23 fixes)**: **38/61 identical (209 diff lines) on original 61; 42/91 identical (435 diff lines across 91 scenarios)**
 - **Pass 24 (Round 26 untrusted cloned-repo trust gating, /title & /diff panels, Codex slash popup order)**: **38/61 identical (214 diff lines) on original 61; 42/91 identical (429 diff lines across 91 scenarios)**
 - **Pass 25 (Round 28 go-toml/v2 config reader, Folder access trust prompt, /diff right side pane, Command Center alignment, Esc prompt restore, 8-row slash popup)**: **38/61 identical (181 diff lines) on original 61; 44/92 identical (376 diff lines across 92 scenarios)**
+- **Pass 26 (Round 29 shell_environment_policy + MCP env filtering, secret audit, Codex /model & /theme pickers, slash popup gating analysis)**: **38/61 identical (145 diff lines) on original 61; 44/92 identical (340 diff lines across 92 scenarios)**
 
 Normalization strips ANSI escapes, rule borders, braille welcome art, version/model/tmp-path strings, and measured elapsed durations (`[DUR]`) in `Worked for` lines; elapsed times are measured live, never frozen.
 
@@ -28,7 +29,7 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass4` | `cmd_diff` | 11 | diff |
 | `pass4` | `cmd_init_prefix` | 0 | identical |
 | `pass4` | `cmd_mcp` | 8 | diff |
-| `pass4` | `cmd_model` | 42 | diff |
+| `pass4` | `cmd_model` | 3 | diff |
 | `pass4` | `cmd_model_down_esc` | 0 | identical |
 | `pass4` | `cmd_permissions` | 6 | diff |
 | `pass4` | `cmd_permissions_down_esc` | 0 | identical |
@@ -43,7 +44,7 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass4` | `cmd_status` | 1 | diff |
 | `pass4` | `cmd_statusline` | 2 | diff |
 | `pass4` | `cmd_stop` | 0 | identical |
-| `pass4` | `cmd_theme` | 14 | diff |
+| `pass4` | `cmd_theme` | 17 | diff |
 | `pass4` | `cmd_warnings` | 7 | diff |
 | `pass4` | `key_bash_bang` | 0 | identical |
 | `pass4` | `key_mention_at` | 1 | diff |

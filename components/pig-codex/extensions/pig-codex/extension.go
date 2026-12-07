@@ -1100,8 +1100,10 @@ func probeGitStatus(parent context.Context, cwd string) (branch string, dirty bo
 	defer cancel()
 
 	// Fixed read-only git probe for statusline branch/dirty indicator (not model-supplied).
+	helperEnv := ScrubHelperEnv(DefaultShellEnvironmentPolicy())
 	brCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD")
 	brCmd.Dir = cwd
+	brCmd.Env = helperEnv
 	brOut, err := brCmd.Output()
 	if err != nil {
 		return "", false
@@ -1111,12 +1113,20 @@ func probeGitStatus(parent context.Context, cwd string) (branch string, dirty bo
 	// Fixed read-only git status probe for statusline dirty indicator (not model-supplied).
 	stCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "status", "--porcelain")
 	stCmd.Dir = cwd
+	stCmd.Env = helperEnv
 	stOut, err := stCmd.Output()
 	if err != nil {
 		return branch, false
 	}
 	dirty = len(bytes.TrimSpace(stOut)) > 0
 	return branch, dirty
+}
+
+func (s *codexRuntime) shellEnvPolicy() ShellEnvironmentPolicy {
+	s.mu.RLock()
+	p := s.cfg.ShellEnvironmentPolicy
+	s.mu.RUnlock()
+	return p
 }
 
 // ── Slash Command Implementations ────────────────────────────────────────────
@@ -1216,6 +1226,7 @@ func (s *codexRuntime) cmdReview(ctx sdk.Context, args string) error {
 		// Fixed read-only git merge-base lookup for user-invoked /review base (not model-supplied).
 		mbCmd := exec.CommandContext(runCtx, "git", "--no-optional-locks", "merge-base", "HEAD", branch)
 		mbCmd.Dir = cwd
+		mbCmd.Env = ScrubHelperEnv(s.shellEnvPolicy())
 		if out, err := mbCmd.Output(); err == nil {
 			if sha := strings.TrimSpace(string(out)); sha != "" {
 				return fmt.Sprintf("Review the code changes against the base branch '%s'. The merge base commit for this comparison is %s. Run `git diff %s` to inspect the changes relative to %s. Provide prioritized, actionable findings.", branch, sha, sha, branch)
@@ -1537,8 +1548,10 @@ func (s *codexRuntime) cmdDiff(ctx sdk.Context, args string) error {
 	defer cancel()
 
 	// Fixed read-only git probes for user-invoked /diff (not model-supplied).
+	helperEnv := ScrubHelperEnv(s.shellEnvPolicy())
 	checkCmd := exec.CommandContext(runCtx, "git", "--no-optional-locks", "rev-parse", "--is-inside-work-tree")
 	checkCmd.Dir = cwd
+	checkCmd.Env = helperEnv
 	if out, err := checkCmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "true" {
 		if !ctx.HasUI() {
 			return sendCommandOutput(ctx, "Not a git repository.")
@@ -1555,6 +1568,7 @@ func (s *codexRuntime) cmdDiff(ctx sdk.Context, args string) error {
 
 	statusCmd := exec.CommandContext(runCtx, "git", "--no-optional-locks", "status", "--short")
 	statusCmd.Dir = cwd
+	statusCmd.Env = helperEnv
 	statusOut, _ := statusCmd.Output()
 	var untracked []string
 	for _, line := range strings.Split(strings.TrimRight(string(statusOut), "\n"), "\n") {
@@ -1569,6 +1583,7 @@ func (s *codexRuntime) cmdDiff(ctx sdk.Context, args string) error {
 	}
 	diffCmd := exec.CommandContext(runCtx, "git", gitArgs...)
 	diffCmd.Dir = cwd
+	diffCmd.Env = helperEnv
 	buf := &cappedBuffer{limit: maxGitDiffBytes}
 	diffCmd.Stdout = buf
 	diffCmd.Stderr = buf

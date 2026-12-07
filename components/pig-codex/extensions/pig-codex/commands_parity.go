@@ -295,6 +295,7 @@ func writeClipboardText(text string) error {
 	default:
 		return fmt.Errorf("clipboard unsupported on %s", runtime.GOOS)
 	}
+	cmd.Env = BuildShellEnv(ShellEnvironmentPolicy{Inherit: ShellEnvInheritCore})
 	cmd.Stdin = strings.NewReader(text)
 	return cmd.Run()
 }

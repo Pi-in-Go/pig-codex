@@ -1725,7 +1725,7 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 		editor = &fe.Editor{Placeholder: "Ask PiG-Codex to do anything", Sendable: true}
 	}
 
-	isApprovalModal := selector != nil && (isCodexApprovalSelector(*selector) || isCodexBorderlessPicker(*selector) || isCodexStatusSelector(*selector) || isCodexStatuslineSelector(*selector) || isCodexPluginsSelector(*selector) || isCodexWarningsSelector(*selector))
+	isApprovalModal := selector != nil && (isCodexApprovalSelector(*selector) || isCodexBorderlessPicker(*selector) || isCodexModelSelector(*selector) || isCodexThemeSelector(*selector) || isCodexStatusSelector(*selector) || isCodexStatuslineSelector(*selector) || isCodexPluginsSelector(*selector) || isCodexWarningsSelector(*selector))
 	composerHasText := editor != nil && editor.Text != ""
 	composerShellMode := editor != nil && strings.HasPrefix(editor.Text, "!")
 	composerPopupOpen := editor != nil && (editor.Autocomplete != nil && len(editor.Autocomplete.Items) > 0 || (strings.HasPrefix(editor.Text, "/") && len(dockBelow) > 0) || (strings.Contains(editor.Text, "@") && len(dockBelow) > 0))
@@ -2664,10 +2664,18 @@ func isCodexBorderlessPicker(sel fe.Selector) bool {
 	t := strings.TrimSpace(sel.Title)
 	return t == "Skills" || strings.HasPrefix(t, "Skills\n") ||
 		t == "Select a review preset" ||
-		t == "Update Model Permissions" ||
-		t == "Select Syntax Theme" || strings.HasPrefix(t, "Select Syntax Theme\n")
+		t == "Update Model Permissions"
 }
 
+func isCodexModelSelector(sel fe.Selector) bool {
+	t := strings.TrimSpace(sel.Title)
+	return t == "Select model" || t == "Select Model and Effort" || strings.HasPrefix(t, "Select Model")
+}
+
+func isCodexThemeSelector(sel fe.Selector) bool {
+	t := strings.TrimSpace(sel.Title)
+	return t == "Select Syntax Theme" || strings.HasPrefix(t, "Select Syntax Theme\n")
+}
 func isCodexStatusSelector(sel fe.Selector) bool {
 	t := strings.TrimSpace(sel.Title)
 	return t == "Session status" || strings.HasPrefix(t, "Session status\n")
@@ -3174,6 +3182,181 @@ func (s *codexSession) renderResumeBrowserLocked(sel fe.Selector, cols, rows int
 	return out
 }
 
+// renderModelSelectorLocked renders Codex's compact numbered "Select Model and Effort"
+// picker over PiG's real configured model list (codex-rs/tui/src/chatwidget/model_popups.rs:269-328).
+func (s *codexSession) renderModelSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
+	pal := s.paletteLocked()
+	out := []string{
+		clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, "Select Model and Effort"), cols),
+		"",
+	}
+	if sel.Query != "" {
+		out = append(out, clampLineWidth("  "+s.style(pal.fgMuted, "Filter: ")+s.style(pal.fgPrimary, sel.Query), cols))
+	} else {
+		out = append(out, "")
+	}
+	if len(sel.Items) == 0 {
+		out = append(out, clampLineWidth("  "+s.style(pal.fgMuted, "(no matching models)"), cols))
+	} else {
+		selIdx := 0
+		for i, it := range sel.Items {
+			if it.ID == sel.Selected {
+				selIdx = i
+				break
+			}
+		}
+		// Show up to 8 visible models in a compact borderless list.
+		itemBudget := min(8, max(1, maxRows-5))
+		start, end, above, below := computeWindow(len(sel.Items), selIdx, itemBudget)
+		if above > 0 {
+			out = append(out, clampLineWidth(s.style(pal.fgMuted, "↑"), cols))
+		}
+		// Compute name column width for neat alignment.
+		maxNameW := 0
+		names := make([]string, end-start)
+		for i := start; i < end; i++ {
+			it := sel.Items[i]
+			label := it.Label
+			if it.Checked {
+				label += " (current)"
+			}
+			rowName := fmt.Sprintf("%d. %s", i+1, label)
+			names[i-start] = rowName
+			if w := tui.VisibleWidth(rowName); w > maxNameW {
+				maxNameW = w
+			}
+		}
+		for i := start; i < end; i++ {
+			it := sel.Items[i]
+			rowName := names[i-start]
+			selected := it.ID == sel.Selected
+			marker := "  "
+			nameStyle := pal.fgPrimary
+			if selected {
+				marker = s.style(pal.fgAccent+ansiBold, "› ")
+				nameStyle = pal.fgAccent + ansiBold
+			}
+			desc := strings.TrimSpace(it.Detail)
+			if desc == "" {
+				out = append(out, clampLineWidth(marker+s.style(nameStyle, rowName), cols))
+			} else {
+				pad := strings.Repeat(" ", max(2, maxNameW-tui.VisibleWidth(rowName)+2))
+				out = append(out, clampLineWidth(marker+s.style(nameStyle, rowName)+pad+s.style(ansiDim+pal.fgMuted, desc), cols))
+			}
+		}
+		if below > 0 {
+			out = append(out, clampLineWidth(s.style(pal.fgMuted, "↓"), cols))
+		}
+	}
+	out = append(out, "", clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "enter select · esc back"), cols))
+	if len(out) > maxRows && maxRows > 0 {
+		out = out[:maxRows]
+	}
+	return out
+}
+
+// renderThemeSelectorLocked renders Codex's "Select Syntax Theme" picker with
+// the exact side-by-side Rust diff preview from codex-rs/tui/src/theme_picker.rs:86-142.
+func (s *codexSession) renderThemeSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
+	pal := s.paletteLocked()
+	out := []string{
+		clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, "Select Syntax Theme"), cols),
+		clampLineWidth("  "+s.style(pal.fgMuted, "Move up/down to live preview themes"), cols),
+		"",
+	}
+	// Upstream WIDE_PREVIEW_ROWS (theme_picker.rs:86-127).
+	type previewRow struct {
+		num  string
+		sign string
+		code string
+	}
+	widePreview := []previewRow{
+		{"31", " ", "fn summarize(users: &[User]) -> String {"},
+		{"32", "-", "    let active = users.iter().filter(|u| u.is_active).count();"},
+		{"32", "+", "    let active = users.iter().filter(|u| u.is_active()).count();"},
+		{"33", " ", "    let names: Vec<&str> = users.iter().map(User::name).take(3).collect();"},
+		{"34", "-", "    format!(\"{} active: {}\", active, names.join(\", \"))"},
+		{"34", "+", "    format!(\"{active} active users: {}\", names.join(\", \"))"},
+		{"35", "+", "        .trim()"},
+		{"36", " ", "}"},
+	}
+	// Build left list column.
+	var leftRows []string
+	qText := "Type to filter themes..."
+	qStyle := ansiDim + pal.fgMuted
+	if sel.Query != "" {
+		qText = sel.Query
+		qStyle = pal.fgPrimary
+	}
+	leftRows = append(leftRows, "  "+s.style(qStyle, qText))
+	selIdx := 0
+	for i, it := range sel.Items {
+		if it.ID == sel.Selected {
+			selIdx = i
+			break
+		}
+	}
+	listBudget := min(8, max(3, maxRows-6))
+	start, end, above, below := computeWindow(len(sel.Items), selIdx, listBudget)
+	if above > 0 {
+		leftRows = append(leftRows, s.style(pal.fgMuted, "↑"))
+	}
+	for i := start; i < end; i++ {
+		it := sel.Items[i]
+		marker := "  "
+		style := pal.fgPrimary
+		if it.ID == sel.Selected {
+			marker = s.style(pal.fgAccent+ansiBold, "› ")
+			style = pal.fgAccent + ansiBold
+		}
+		lbl := it.Label
+		if it.Checked {
+			lbl += " (current)"
+		}
+		leftRows = append(leftRows, marker+s.style(style, lbl))
+	}
+	if below > 0 {
+		leftRows = append(leftRows, s.style(pal.fgMuted, "↓"))
+	}
+
+	// Side-by-side preview when terminal is wide enough (>= 86 cols; theme_picker.rs:130).
+	if cols >= 86 {
+		leftW := cols / 2
+		rightW := cols - leftW
+		rowCount := max(len(leftRows), len(widePreview))
+		for i := 0; i < rowCount; i++ {
+			l := ""
+			if i < len(leftRows) {
+				l = leftRows[i]
+			}
+			l = padRight(clampLineWidth(l, leftW), leftW)
+			r := ""
+			if i < len(widePreview) {
+				pr := widePreview[i]
+				lineText := fmt.Sprintf("  %s %s %s", pr.num, pr.sign, pr.code)
+				switch pr.sign {
+				case "+":
+					r = s.style(pal.bgDiffAdd+pal.fgDiffAdd, tui.TruncateToWidth(lineText, rightW, "", false))
+				case "-":
+					r = s.style(pal.bgDiffDel+pal.fgDiffDel, tui.TruncateToWidth(lineText, rightW, "", false))
+				default:
+					r = s.style(pal.fgSubtle, tui.TruncateToWidth(lineText, rightW, "", false))
+				}
+			}
+			out = append(out, clampLineWidth(l+ansiReset+r, cols))
+		}
+	} else {
+		for _, l := range leftRows {
+			out = append(out, clampLineWidth(l, cols))
+		}
+	}
+	out = append(out, clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "enter select · esc back"), cols))
+	if len(out) > maxRows && maxRows > 0 {
+		out = out[:maxRows]
+	}
+	return out
+}
+
 func (s *codexSession) renderSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
 	if maxRows < 3 {
 		maxRows = 3
@@ -3186,6 +3369,12 @@ func (s *codexSession) renderSelectorLocked(sel fe.Selector, cols, maxRows int) 
 	}
 	if isCodexDiffSelector(sel) {
 		return s.renderDiffSelectorLocked(sel, cols, maxRows)
+	}
+	if isCodexModelSelector(sel) {
+		return s.renderModelSelectorLocked(sel, cols, maxRows)
+	}
+	if isCodexThemeSelector(sel) {
+		return s.renderThemeSelectorLocked(sel, cols, maxRows)
 	}
 	if isCodexPluginsSelector(sel) {
 		return s.renderPluginsSelectorLocked(sel, cols, maxRows)

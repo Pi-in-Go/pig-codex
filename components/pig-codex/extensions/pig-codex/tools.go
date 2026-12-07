@@ -532,6 +532,7 @@ func (s *codexRuntime) execCommandTool(ctx sdk.Context, params map[string]any) (
 	ttyFlag, _ := params["tty"].(bool)
 	s.mu.RLock()
 	wwCfg := s.cfg.SandboxWorkspaceWrite
+	envPolicy := s.cfg.ShellEnvironmentPolicy
 	s.mu.RUnlock()
 	bypassSandbox := sb == SandboxDangerFullAccess || sandboxPerms == "require_escalated"
 	netAccess := sb == SandboxDangerFullAccess ||
@@ -548,9 +549,10 @@ func (s *codexRuntime) execCommandTool(ctx sdk.Context, params map[string]any) (
 		Bypass:              bypassSandbox,
 	}
 	startOpts := ExecStartOptions{
-		Shell:   stringParam(params, "shell"),
-		TTY:     ttyFlag,
-		Sandbox: sbCfg,
+		Shell:     stringParam(params, "shell"),
+		TTY:       ttyFlag,
+		Sandbox:   sbCfg,
+		EnvPolicy: &envPolicy,
 	}
 	if rawLogin, ok := params["login"].(bool); ok {
 		startOpts.Login = &rawLogin

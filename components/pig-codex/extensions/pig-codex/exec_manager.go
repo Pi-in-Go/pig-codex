@@ -51,10 +51,11 @@ type ExecOutputResult struct {
 
 // ExecStartOptions holds optional shell launch parameters for exec_command.
 type ExecStartOptions struct {
-	Shell   string
-	Login   *bool
-	TTY     bool
-	Sandbox *ExecSandboxConfig
+	Shell     string
+	Login     *bool
+	TTY       bool
+	Sandbox   *ExecSandboxConfig
+	EnvPolicy *ShellEnvironmentPolicy
 }
 type execSession struct {
 	id        int
@@ -284,6 +285,11 @@ func (m *execManager) start(ctx context.Context, workdir, command string, yieldM
 	if workdir != "" {
 		cmd.Dir = workdir
 	}
+	policy := DefaultShellEnvironmentPolicy()
+	if opt.EnvPolicy != nil {
+		policy = *opt.EnvPolicy
+	}
+	cmd.Env = BuildShellEnv(policy)
 	var (
 		stdin     io.WriteCloser
 		ptyMaster *os.File

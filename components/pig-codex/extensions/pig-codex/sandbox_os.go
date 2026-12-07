@@ -98,10 +98,12 @@ func DetectOSSandboxBackend() OSSandboxBackend {
 func bwrapWorks(bwrapPath string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, bwrapPath,
+	cmd := exec.CommandContext(ctx, bwrapPath,
 		"--new-session", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
 		"--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net", "--cap-drop", "ALL",
-		"--", "/bin/sh", "-c", ":").Run() == nil
+		"--", "/bin/sh", "-c", ":")
+	cmd.Env = BuildShellEnv(ShellEnvironmentPolicy{Inherit: ShellEnvInheritCore})
+	return cmd.Run() == nil
 }
 
 // HasOSSandbox reports whether an OS-level process sandbox is active on this host.
