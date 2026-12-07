@@ -790,9 +790,14 @@ func (s *codexSession) renderRawLinesLocked(id string, node fe.Lines, cols int) 
 		return nil
 	}
 	out := make([]string, 0, len(kept))
+	isCodexOutput := false
 	for _, line := range kept {
 		if strings.TrimSpace(tui.StripTerminalSequences(line)) == "[codex-output]" {
+			isCodexOutput = true
 			continue
+		}
+		if isCodexOutput && strings.HasPrefix(line, " ") {
+			line = strings.TrimPrefix(line, " ")
 		}
 		wrapped := tui.WrapTextWithAnsi(line, cols)
 		if len(wrapped) == 0 {

@@ -27,7 +27,9 @@ type PolicyVerdict struct {
 }
 
 var dangerousPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\brm\s+-[a-z]*r[a-z]*f\b|\brm\s+-[a-z]*f[a-z]*r\b|\brm\s+--recursive\s+--force\b`),
+	// Forced rm (matching upstream codex-rs/shell-command/src/command_safety/is_dangerous_command.rs):
+	// any rm (including /bin/rm, sudo rm, env ... rm, nested in shell syntax) with -f / --force / -rf / -fr / -r -f.
+	regexp.MustCompile(`(?i)(?:^|[\s|;&` + "`" + `($'"{\n])(?:/[^\s'"]*/)?rm\s+(?:[^|;&\n]*\s)?(?:-[a-z]*f[a-z]*|--force)\b`),
 	regexp.MustCompile(`(?i)\bmkfs(\.[a-z0-9]+)?\b`),
 	regexp.MustCompile(`(?i)\bdd\s+.*\bof=/dev/`),
 	regexp.MustCompile(`(?i)\b(curl|wget)\b[^|]*\|\s*(sh|bash|zsh|dash)\b`),

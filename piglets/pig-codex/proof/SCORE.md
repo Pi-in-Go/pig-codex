@@ -1,9 +1,10 @@
-# Pig-Codex Parity Scoreboard (Pass 10)
+# Pig-Codex Parity Scoreboard (Pass 11)
 
 - **Pass 5 (47 static/picker/slash scenarios)**: 15/47 identical (442 diff lines)
 - **Pass 7 (+12 live-turn & approval scenarios)**: 17/61 identical (497 diff lines)
 - **Pass 9 (Round 9 closures)**: 24/61 identical (485 diff lines)
-- **Pass 10 (Round 10 closures)**: **25/61 identical (483 diff lines across 61 scenarios)**
+- **Pass 10 (Round 10 closures)**: 25/61 identical (483 diff lines)
+- **Pass 11 (Round 11 closures)**: **25/61 identical (463 diff lines across 61 scenarios)**
 
 Normalization strips ANSI escapes, rule borders, braille welcome art, version/model/tmp-path strings, and measured elapsed durations (`[DUR]`) in `Worked for` lines; elapsed times are measured live, never frozen.
 
@@ -24,7 +25,7 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass4` | `cmd_resume` | 16 | diff |
 | `pass4` | `cmd_review` | 13 | diff |
 | `pass4` | `cmd_rollout` | 7 | diff |
-| `pass4` | `cmd_skills` | 31 | diff |
+| `pass4` | `cmd_skills` | 11 | diff |
 | `pass4` | `cmd_status` | 20 | diff |
 | `pass4` | `cmd_statusline` | 16 | diff |
 | `pass4` | `cmd_stop` | 0 | identical |

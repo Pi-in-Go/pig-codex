@@ -824,7 +824,8 @@ func (s *codexRuntime) enforceToolApproval(ctx sdk.Context, root, toolCallID, to
 				cmd = stringParam(input, "command")
 			}
 			prefixRule := stringSliceParam(input["prefix_rule"])
-			return s.promptExecApproval(ctx, cmd, verdict.Reason, prefixRule, input["additional_permissions"] != nil)
+			key := BuildExecApprovalKey(root, cmd, input)
+			return s.promptExecApproval(ctx, key, cmd, verdict.Reason, prefixRule, input["additional_permissions"] != nil)
 		case "apply_patch":
 			patchText := stringParam(input, "input")
 			if strings.TrimSpace(patchText) == "" {
@@ -1161,76 +1162,93 @@ func (s *codexRuntime) cmdStop(ctx sdk.Context, args string) error {
 }
 
 func (s *codexRuntime) cmdSkills(ctx sdk.Context) error {
-	var lines []string
-	seen := map[string]bool{}
+	collectSkills := func() []string {
+		var lines []string
+		seen := map[string]bool{}
 
-	if cmds, err := ctx.GetCommands(); err == nil {
-		for _, cmd := range cmds {
-			if cmd.Source != "skill" {
-				continue
-			}
-			if seen[cmd.Name] {
-				continue
-			}
-			seen[cmd.Name] = true
-			if cmd.Description != "" {
-				lines = append(lines, fmt.Sprintf("  - %s: %s", cmd.Name, cmd.Description))
-			} else {
-				lines = append(lines, fmt.Sprintf("  - %s", cmd.Name))
-			}
-		}
-	}
-
-	// Also scan standard skill directories ($CODEX_HOME/skills and <cwd>/.codex/skills).
-	s.mu.RLock()
-	codexHome := s.cfg.CodexHome
-	cwd := s.cwd
-	s.mu.RUnlock()
-	for _, dir := range []string{
-		filepath.Join(codexHome, "skills"),
-		filepath.Join(cwd, ".codex", "skills"),
-	} {
-		if dir == "" {
-			continue
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			name := e.Name()
-			if strings.HasPrefix(name, ".") || seen[name] {
-				continue
-			}
-			if e.IsDir() {
-				if _, err := os.Stat(filepath.Join(dir, name, "SKILL.md")); err == nil {
-					seen[name] = true
-					lines = append(lines, fmt.Sprintf("  - %s (%s)", name, filepath.Join(dir, name)))
+		if cmds, err := ctx.GetCommands(); err == nil {
+			for _, cmd := range cmds {
+				if cmd.Source != "skill" || seen[cmd.Name] {
+					continue
+				}
+				seen[cmd.Name] = true
+				if cmd.Description != "" {
+					lines = append(lines, fmt.Sprintf("  - %s: %s", cmd.Name, cmd.Description))
+				} else {
+					lines = append(lines, fmt.Sprintf("  - %s", cmd.Name))
 				}
 			}
 		}
-	}
-
-	// Include skills discovered inside installed Codex plugins.
-	for _, p := range s.discoverPlugins() {
-		for _, sk := range p.Skills {
-			key := p.Name + "/" + sk.Name
-			if seen[key] || seen[sk.Name] {
+		s.mu.RLock()
+		codexHome := s.cfg.CodexHome
+		cwd := s.cwd
+		s.mu.RUnlock()
+		for _, dir := range []string{
+			filepath.Join(codexHome, "skills"),
+			filepath.Join(cwd, ".codex", "skills"),
+		} {
+			if dir == "" {
 				continue
 			}
-			seen[key] = true
-			if sk.Description != "" {
-				lines = append(lines, fmt.Sprintf("  - %s: %s [plugin: %s] (%s)", sk.Name, sk.Description, p.Name, sk.Path))
-			} else {
-				lines = append(lines, fmt.Sprintf("  - %s [plugin: %s] (%s)", sk.Name, p.Name, sk.Path))
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				continue
 			}
+			for _, e := range entries {
+				name := e.Name()
+				if strings.HasPrefix(name, ".") || seen[name] {
+					continue
+				}
+				if e.IsDir() {
+					if _, err := os.Stat(filepath.Join(dir, name, "SKILL.md")); err == nil {
+						seen[name] = true
+						lines = append(lines, fmt.Sprintf("  - %s (%s)", name, filepath.Join(dir, name)))
+					}
+				}
+			}
+		}
+		for _, p := range s.discoverPlugins() {
+			for _, sk := range p.Skills {
+				key := p.Name + "/" + sk.Name
+				if seen[key] || seen[sk.Name] {
+					continue
+				}
+				seen[key] = true
+				if sk.Description != "" {
+					lines = append(lines, fmt.Sprintf("  - %s: %s [plugin: %s] (%s)", sk.Name, sk.Description, p.Name, sk.Path))
+				} else {
+					lines = append(lines, fmt.Sprintf("  - %s [plugin: %s] (%s)", sk.Name, p.Name, sk.Path))
+				}
+			}
+		}
+		sort.Strings(lines)
+		return lines
+	}
+
+	// Upstream /skills opens a 2-choice action menu in interactive UI:
+	// "1. List skills" / "2. Enable/Disable Skills".
+	if ctx.HasUI() {
+		const (
+			optList   = "1. List skills            Tip: press $ to open this list directly"
+			optToggle = "2. Enable/Disable Skills  Enable or disable skills"
+		)
+		choice, ok, err := ctx.Select("Skills\nChoose an action", []string{optList, optToggle})
+		if err != nil || !ok {
+			return nil
+		}
+		if fmt.Sprint(choice) == optToggle {
+			lines := collectSkills()
+			if len(lines) == 0 {
+				return sendCommandOutput(ctx, "No skills discovered.")
+			}
+			return sendCommandOutput(ctx, "Skills (configured in ~/.codex/config.toml [[skills.config]]):\n"+strings.Join(lines, "\n"))
 		}
 	}
 
+	lines := collectSkills()
 	if len(lines) == 0 {
 		return sendCommandOutput(ctx, "No skills discovered.")
 	}
-	sort.Strings(lines)
 	return sendCommandOutput(ctx, "Discovered Skills:\n"+strings.Join(lines, "\n"))
 }
 

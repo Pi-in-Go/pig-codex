@@ -544,8 +544,9 @@ func (s *codexRuntime) execCommandTool(ctx sdk.Context, params map[string]any) (
 	}
 
 	verdict := EvaluateShellCommand(pol, sb, cmdStr)
+	execKey := BuildExecApprovalKey(root, cmdStr, params)
 	if sandboxPerms == "require_escalated" {
-		if s.approvals != nil && s.approvals.isCommandApproved(cmdStr) {
+		if s.approvals != nil && s.approvals.isCommandApproved(execKey) {
 			verdict = PolicyVerdict{Decision: DecisionAllow}
 		} else {
 			justification := strings.TrimSpace(stringParam(params, "justification"))
@@ -553,7 +554,7 @@ func (s *codexRuntime) execCommandTool(ctx sdk.Context, params map[string]any) (
 				justification = "Escalated command execution requested"
 			}
 			prefixRule := stringSliceParam(params["prefix_rule"])
-			if blocked, reason := s.promptExecApproval(ctx, cmdStr, justification, prefixRule, false); blocked {
+			if blocked, reason := s.promptExecApproval(ctx, execKey, cmdStr, justification, prefixRule, params["additional_permissions"] != nil); blocked {
 				return sdk.ToolResult{Content: "blocked: " + reason, IsError: true}, nil
 			}
 			verdict = PolicyVerdict{Decision: DecisionAllow}

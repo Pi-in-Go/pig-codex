@@ -220,17 +220,94 @@ func AppendAllowPrefixRule(policyPath string, prefix []string) error {
 	return nil
 }
 
-func (a *approvalStore) isCommandApproved(cmd string) bool {
+// ExecApprovalKey mirrors upstream codex-rs/core/src/tools/approvals.rs:287-303
+// (UnifiedExecApprovalKey): session exec approvals are scoped to canonicalized
+// command, resolved cwd, tty, sandbox_permissions, and additional_permissions.
+type ExecApprovalKey struct {
+	Command               string `json:"command"`
+	Cwd                   string `json:"cwd"`
+	TTY                   bool   `json:"tty"`
+	SandboxPermissions    string `json:"sandbox_permissions"`
+	AdditionalPermissions string `json:"additional_permissions,omitempty"`
+}
+
+// BuildExecApprovalKey constructs the canonical session approval cache key for an
+// exec_command / shell tool invocation.
+func BuildExecApprovalKey(root, cmd string, params map[string]any) ExecApprovalKey {
+	canon := canonicalizeCommandForApproval(cmd)
+	cwd := strings.TrimSpace(root)
+	if params != nil {
+		if sub := strings.TrimSpace(stringParam(params, "workdir")); sub != "" {
+			if filepath.IsAbs(sub) {
+				cwd = filepath.Clean(sub)
+			} else if cwd != "" {
+				cwd = filepath.Clean(filepath.Join(cwd, sub))
+			} else {
+				cwd = filepath.Clean(sub)
+			}
+		}
+	}
+	if cwd != "" {
+		if abs, err := filepath.Abs(cwd); err == nil {
+			cwd = abs
+		}
+		if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
+			cwd = resolved
+		}
+	}
+	tty, _ := params["tty"].(bool)
+	sbPerms := strings.TrimSpace(stringParam(params, "sandbox_permissions"))
+	if sbPerms == "" {
+		sbPerms = "use_default"
+	}
+	addPerms := ""
+	if params != nil && params["additional_permissions"] != nil {
+		if raw, err := json.Marshal(params["additional_permissions"]); err == nil {
+			addPerms = string(raw)
+		}
+	}
+	return ExecApprovalKey{
+		Command:               canon,
+		Cwd:                   cwd,
+		TTY:                   tty,
+		SandboxPermissions:    sbPerms,
+		AdditionalPermissions: addPerms,
+	}
+}
+
+func (k ExecApprovalKey) cacheKey() string {
+	raw, _ := json.Marshal(k)
+	return string(raw)
+}
+
+// canonicalizeCommandForApproval collapses outer whitespace and normalizes simple
+// shell wrapper paths (e.g. "/bin/bash -lc 'foo'" -> "bash -lc 'foo'").
+func canonicalizeCommandForApproval(cmd string) string {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
+		return ""
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) >= 3 && (fields[1] == "-c" || fields[1] == "-lc") {
+		base := filepath.Base(fields[0])
+		if base == "sh" || base == "bash" || base == "zsh" || base == "dash" {
+			fields[0] = base
+			return strings.Join(fields, " ")
+		}
+	}
+	return strings.Join(fields, " ")
+}
+
+func (a *approvalStore) isCommandApproved(key ExecApprovalKey) bool {
+	if key.Command == "" {
 		return false
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if a.sessionCommands[trimmed] {
+	if a.sessionCommands[key.cacheKey()] {
 		return true
 	}
-	tokens := strings.Fields(trimmed)
+	tokens := strings.Fields(key.Command)
 	if len(tokens) == 0 {
 		return false
 	}
@@ -259,13 +336,12 @@ func (a *approvalStore) isPatchApprovedForSession(paths []string) bool {
 	return true
 }
 
-func (a *approvalStore) approveCommandForSession(cmd string) {
-	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" {
+func (a *approvalStore) approveCommandForSession(key ExecApprovalKey) {
+	if key.Command == "" {
 		return
 	}
 	a.mu.Lock()
-	a.sessionCommands[trimmed] = true
+	a.sessionCommands[key.cacheKey()] = true
 	a.mu.Unlock()
 }
 
@@ -407,12 +483,13 @@ func DefaultPigRulesPath(pigConfigPath string) string {
 // (replacing the previous yes/no Confirm) and persists session or prefix-rule approvals.
 func (s *codexRuntime) promptExecApproval(
 	ctx sdk.Context,
+	key ExecApprovalKey,
 	cmd string,
 	reason string,
 	prefixRule []string,
 	hasAdditionalPermissions bool,
 ) (bool, string) {
-	if s.approvals != nil && s.approvals.isCommandApproved(cmd) {
+	if s.approvals != nil && s.approvals.isCommandApproved(key) {
 		return false, ""
 	}
 	if !ctx.HasUI() {
@@ -475,7 +552,7 @@ func (s *codexRuntime) promptExecApproval(
 		return false, ""
 	case "session":
 		if s.approvals != nil {
-			s.approvals.approveCommandForSession(cmd)
+			s.approvals.approveCommandForSession(key)
 		}
 		emitApprovalNotice(ctx, FormatExecApprovalNotice(cmd, ApprovalOutcomeAcceptForSession, nil))
 		return false, ""

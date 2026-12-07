@@ -1025,3 +1025,191 @@ func TestApplyPatchReadOnlyExplicitGrantSafety(t *testing.T) {
 		t.Fatalf("expected EventSessionBeforeSwitch to clear per-file session patch approval, got %+v", afterSwitch)
 	}
 }
+
+// TestExecSessionApprovalKeyScoping verifies that session exec approvals are
+// scoped to UnifiedExecApprovalKey (canonicalized command, resolved cwd, tty,
+// sandbox_permissions, additional_permissions) matching upstream approvals.rs:287-303.
+func TestExecSessionApprovalKeyScoping(t *testing.T) {
+	ws := t.TempDir()
+	dirA := filepath.Join(ws, "dirA")
+	dirB := filepath.Join(ws, "dirB")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	store := newApprovalStore()
+	cmd := "rm -rf build"
+
+	keyA := BuildExecApprovalKey(dirA, cmd, map[string]any{"cmd": cmd, "tty": false})
+	store.approveCommandForSession(keyA)
+
+	// 1. Identical request in dirA -> approved.
+	if !store.isCommandApproved(BuildExecApprovalKey(dirA, "  rm   -rf   build ", map[string]any{"cmd": cmd, "tty": false})) {
+		t.Fatalf("expected identical canonical request in same cwd to be approved")
+	}
+	// 2. Same command in another cwd (dirB) -> MUST prompt (not approved).
+	if store.isCommandApproved(BuildExecApprovalKey(dirB, cmd, map[string]any{"cmd": cmd, "tty": false})) {
+		t.Fatalf("expected same command in different cwd to NOT be approved")
+	}
+	// 3. Same command in dirA with sandbox_permissions=require_escalated -> MUST prompt.
+	if store.isCommandApproved(BuildExecApprovalKey(dirA, cmd, map[string]any{"cmd": cmd, "sandbox_permissions": "require_escalated"})) {
+		t.Fatalf("expected same command with require_escalated to NOT be approved")
+	}
+	// 4. Same command in dirA with tty=true -> MUST prompt.
+	if store.isCommandApproved(BuildExecApprovalKey(dirA, cmd, map[string]any{"cmd": cmd, "tty": true})) {
+		t.Fatalf("expected same command with tty=true to NOT be approved")
+	}
+	// 5. Same command in dirA with additional_permissions -> MUST prompt.
+	if store.isCommandApproved(BuildExecApprovalKey(dirA, cmd, map[string]any{"cmd": cmd, "additional_permissions": map[string]any{"network": map[string]any{"enabled": true}}})) {
+		t.Fatalf("expected same command with additional_permissions to NOT be approved")
+	}
+
+	// 6. End-to-end through EventToolCall gate under untrusted policy:
+	// approve for session in dirA, verify identical dirA skips prompt, dirB prompts, require_escalated prompts.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("PIG_CODING_AGENT_DIR", filepath.Join(home, ".pig", "agent"))
+	h, cleanup := startExtensionHarness(t, ws)
+	defer cleanup()
+	h.sendRequest("cmd-untrusted", map[string]any{"method": "command", "tool": "approvals", "args": "untrusted"})
+	toolCallHandlerID := h.handlers[sdk.EventToolCall]
+	unwrapBlock := func(res map[string]any) bool {
+		if inner, ok := res["_pigToolCallResult"].(map[string]any); ok {
+			b, _ := inner["block"].(bool)
+			return b
+		}
+		b, _ := res["block"].(bool)
+		return b
+	}
+
+	// Approve for session in dirA.
+	h.mu.Lock()
+	h.selectQueue = []any{"2. " + ApprovalOptYesDontAskSessionCmd + " (a)"}
+	h.mu.Unlock()
+	ev1 := h.sendRequest("ev-exec-a1", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName": "exec_command",
+			"input":    map[string]any{"cmd": "touch build.out", "workdir": "dirA"},
+		},
+	})
+	if unwrapBlock(ev1) {
+		t.Fatalf("expected session approval in dirA to allow, got %+v", ev1)
+	}
+
+	// Identical request in dirA skips prompt (queue cancel to prove no prompt fires).
+	h.mu.Lock()
+	h.selectQueue = []any{"3. " + ApprovalOptNoTellCodexDifferently + " (esc)"}
+	h.mu.Unlock()
+	ev2 := h.sendRequest("ev-exec-a2", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName": "exec_command",
+			"input":    map[string]any{"cmd": "touch build.out", "workdir": "dirA"},
+		},
+	})
+	if unwrapBlock(ev2) {
+		t.Fatalf("expected identical request in dirA to skip prompt, got %+v", ev2)
+	}
+
+	// Same command in dirB MUST prompt (consumes queued cancel -> blocked).
+	ev3 := h.sendRequest("ev-exec-b", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName": "exec_command",
+			"input":    map[string]any{"cmd": "touch build.out", "workdir": "dirB"},
+		},
+	})
+	if !unwrapBlock(ev3) {
+		t.Fatalf("expected same command in dirB to prompt and block on cancel, got %+v", ev3)
+	}
+
+	// Same command in dirA with require_escalated MUST prompt (queue cancel -> blocked).
+	h.mu.Lock()
+	h.selectQueue = []any{"3. " + ApprovalOptNoTellCodexDifferently + " (esc)"}
+	h.mu.Unlock()
+	ev4 := h.sendRequest("ev-exec-esc", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName": "exec_command",
+			"input":    map[string]any{"cmd": "touch build.out", "workdir": "dirA", "sandbox_permissions": "require_escalated"},
+		},
+	})
+	if !unwrapBlock(ev4) {
+		t.Fatalf("expected same command with require_escalated to prompt and block on cancel, got %+v", ev4)
+	}
+}
+
+// TestUpstreamSafetyAndPolicyCorpus runs upstream's dangerous-command and
+// sandbox/approval policy corpus from codex-rs/shell-command/src/command_safety/is_dangerous_command.rs
+// and codex-rs/core/src/safety.rs through EvaluateShellCommand and EvaluateToolCall.
+func TestUpstreamSafetyAndPolicyCorpus(t *testing.T) {
+	// Upstream forced-rm dangerous corpus (must be flagged Dangerous and prompted under on-request/workspace-write, denied under read-only).
+	dangerousCases := []string{
+		"rm -rf /",
+		"rm -f /",
+		"/bin/rm -fr /tmp/example",
+		"rm -r -f /tmp/example",
+		"rm --force /tmp/example",
+		"rm /tmp/example -f",
+		"sudo rm -rf /tmp/example",
+		"env TARGET=/tmp/example rm -rf /tmp/example",
+		"printf x | rm -rf /tmp/example",
+		"if test -d /tmp/example; then rm --force /tmp/example; fi",
+		`rm -rf "$TARGET" >/dev/null`,
+		`for target in /tmp/a /tmp/b; do rm -r -f "$target"; done`,
+		`echo "$(rm -rf /tmp/example)"`,
+		`bash -c 'rm -rf /tmp/example'`,
+		`trap 'rm -rf /tmp/example' EXIT`,
+	}
+	for _, cmd := range dangerousCases {
+		v := EvaluateShellCommand(ApprovalOnRequest, SandboxWorkspaceWrite, cmd)
+		if !v.Dangerous || v.Decision != DecisionPrompt {
+			t.Errorf("dangerous case %q under on-request/workspace-write: want Dangerous+Prompt, got %+v", cmd, v)
+		}
+		vRO := EvaluateShellCommand(ApprovalOnRequest, SandboxReadOnly, cmd)
+		if vRO.Decision != DecisionDeny {
+			t.Errorf("dangerous case %q under read-only: want Deny, got %+v", cmd, vRO)
+		}
+	}
+
+	// Non-forced rm is NOT flagged Dangerous (still mutating -> allowed in workspace-write, denied in read-only).
+	nonForcedRm := []string{
+		"rm -r /tmp/example",
+		"env TARGET=/tmp/example rm -r /tmp/example",
+	}
+	for _, cmd := range nonForcedRm {
+		v := EvaluateShellCommand(ApprovalOnRequest, SandboxWorkspaceWrite, cmd)
+		if v.Dangerous {
+			t.Errorf("non-forced rm %q should not be flagged Dangerous, got %+v", cmd, v)
+		}
+	}
+
+	// Read-only commands allowed under read-only + on-request.
+	for _, cmd := range []string{"ls -la", "git status", "git diff", "git log -n 5", "git branch -a", "rg foo"} {
+		v := EvaluateShellCommand(ApprovalOnRequest, SandboxReadOnly, cmd)
+		if v.Decision != DecisionAllow || v.Mutating {
+			t.Errorf("read-only cmd %q: want Allow+!Mutating, got %+v", cmd, v)
+		}
+	}
+
+	// Mutating git branch / find -delete / redirections MUST NOT be classified read-only.
+	for _, cmd := range []string{"git branch -D feat", "git branch new-branch", "find . -delete", "find . -exec rm {} +", "echo hi > out.txt"} {
+		v := EvaluateShellCommand(ApprovalOnRequest, SandboxReadOnly, cmd)
+		if v.Decision != DecisionDeny {
+			t.Errorf("mutating cmd %q under read-only: want Deny, got %+v", cmd, v)
+		}
+	}
+}
