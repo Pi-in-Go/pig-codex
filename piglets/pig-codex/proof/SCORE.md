@@ -1,8 +1,9 @@
-# Pig-Codex Parity Scoreboard (Pass 7)
+# Pig-Codex Parity Scoreboard (Pass 9)
 
 - **Pass 5 (47 static/picker/slash scenarios)**: 15/47 identical (442 diff lines)
 - **Pass 6 (+6 live-turn scenarios)**: 15/53 identical (526 diff lines)
-- **Pass 7 (+12 live-turn & approval scenarios)**: **17/61 identical (497 diff lines across 61 scenarios)**
+- **Pass 7 (+12 live-turn & approval scenarios)**: 17/61 identical (497 diff lines)
+- **Pass 9 (Round 9 closures)**: **24/61 identical (485 diff lines across 61 scenarios)**
 
 Normalization strips ANSI escapes, rule borders, braille welcome art, version/model/tmp-path strings, and measured elapsed durations (`[DUR]`) in `Worked for` lines; elapsed times are measured live, never frozen.
 
@@ -18,7 +19,7 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass4` | `cmd_permissions_down_esc` | 0 | identical |
 | `pass4` | `cmd_plan_prefix` | 0 | identical |
 | `pass4` | `cmd_plugins` | 22 | diff |
-| `pass4` | `cmd_ps` | 6 | diff |
+| `pass4` | `cmd_ps` | 5 | diff |
 | `pass4` | `cmd_pwd` | 0 | identical |
 | `pass4` | `cmd_resume` | 16 | diff |
 | `pass4` | `cmd_review` | 13 | diff |
@@ -47,24 +48,24 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass4-100x30` | `slash_popup_100x30` | 5 | diff |
 | `pass4-100x30` | `startup_100x30` | 0 | identical |
 | `pass5` | `cmd_cd_dot` | 6 | diff |
-| `pass5` | `cmd_compact_prefix` | 2 | diff |
-| `pass5` | `cmd_copy_prefix` | 2 | diff |
-| `pass5` | `cmd_export_prefix` | 2 | diff |
-| `pass5` | `cmd_fork_prefix` | 2 | diff |
+| `pass5` | `cmd_compact_prefix` | 0 | identical |
+| `pass5` | `cmd_copy_prefix` | 0 | identical |
+| `pass5` | `cmd_export_prefix` | 0 | identical |
+| `pass5` | `cmd_fork_prefix` | 0 | identical |
 | `pass5` | `cmd_rename_prefix` | 0 | identical |
 | `pass5` | `cmd_resume_down_esc` | 0 | identical |
 | `pass5` | `cmd_review_down_esc` | 0 | identical |
 | `pass5` | `cmd_theme_down_esc` | 0 | identical |
 | `pass5` | `key_bash_bang` | 2 | diff |
 | `pass5` | `key_mention_at` | 6 | diff |
-| `pass7` | `exec_approval_answered` | 1 | diff |
+| `pass7` | `exec_approval_answered` | 0 | identical |
 | `pass7` | `exec_approval_moved` | 0 | identical |
 | `pass7` | `exec_approval_open` | 0 | identical |
-| `pass7` | `full_turn_122x40` | 1 | diff |
+| `pass7` | `full_turn_122x40` | 0 | identical |
 | `pass7` | `patch_approval_answered` | 4 | diff |
 | `pass7` | `patch_approval_moved` | 12 | diff |
 | `pass7` | `patch_approval_open` | 12 | diff |
-| `pass7` | `turn_failing_cmd` | 1 | diff |
+| `pass7` | `turn_failing_cmd` | 0 | identical |
 | `pass7` | `turn_multi_patch` | 5 | diff |
 | `pass7` | `turn_two_turns` | 5 | diff |
 | `pass7-80x24` | `full_turn_80x24` | 2 | diff |

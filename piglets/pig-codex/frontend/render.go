@@ -458,12 +458,22 @@ func (s *codexSession) renderMainTranscriptLocked(cols int) []string {
 			j := i
 			var totalElapsed time.Duration
 			hasTool := false
-			for j < len(mainNodes) && isCompletedWorkNode(mainNodes[j].Node) {
-				if tc, ok := mainNodes[j].Node.(fe.ToolCard); ok {
-					hasTool = true
-					totalElapsed += tc.Elapsed
+			var approvalToasts []fe.Toast
+			for j < len(mainNodes) {
+				if isCompletedWorkNode(mainNodes[j].Node) {
+					if tc, ok := mainNodes[j].Node.(fe.ToolCard); ok {
+						hasTool = true
+						totalElapsed += tc.Elapsed
+					}
+					j++
+					continue
 				}
-				j++
+				if toast, ok := mainNodes[j].Node.(fe.Toast); ok && strings.HasPrefix(strings.TrimSpace(toast.Text), "✔ ") {
+					approvalToasts = append(approvalToasts, toast)
+					j++
+					continue
+				}
+				break
 			}
 			if hasTool && j < len(mainNodes) && isAssistantMessageNode(mainNodes[j].Node) {
 				pal := s.paletteLocked()
@@ -472,11 +482,15 @@ func (s *codexSession) renderMainTranscriptLocked(cols int) []string {
 					out = append(out, "")
 				}
 				out = append(out, clampLineWidth(summary, cols))
+				for _, toast := range approvalToasts {
+					if tb := s.renderToastLocked(toast, cols); len(tb) > 0 {
+						out = append(out, tb...)
+					}
+				}
 				i = j - 1
 				continue
 			}
 		}
-
 		var block []string
 		switch v := n.Node.(type) {
 		case fe.MarkdownText:
@@ -777,6 +791,9 @@ func (s *codexSession) renderRawLinesLocked(id string, node fe.Lines, cols int) 
 	}
 	out := make([]string, 0, len(kept))
 	for _, line := range kept {
+		if strings.TrimSpace(tui.StripTerminalSequences(line)) == "[codex-output]" {
+			continue
+		}
 		wrapped := tui.WrapTextWithAnsi(line, cols)
 		if len(wrapped) == 0 {
 			out = append(out, "")

@@ -126,6 +126,7 @@ func newCodexNativeFrontend() fe.Frontend {
 				Role:  "codex.dock.header",
 				Nodes: codexDockHeaderNodes,
 			},
+			OverlayMapper: codexOverlayMapper,
 			FormCardRenderer: &ternfe.FormCardRenderer{
 				Build:    codexFormCardBuild,
 				OnAction: codexFormCardAction,
@@ -1305,27 +1306,129 @@ func codexTurnReceipt(ctx ternfe.TurnReceiptContext) (tern.Element, bool) {
 }
 
 // codexDockHeaderNodes renders Codex's composer-top strip directly above the
-// native editor when Plan mode is active (from CodexState.PlanMode).
+// native editor: Plan mode indicator (from CodexState.PlanMode) and queued
+// steering / follow-up messages (from Frame.QueuedMessages, falling back to
+// CodexState queues only when Frame.QueuedMessages is empty).
 func codexDockHeaderNodes(ctx ternfe.DockHeaderContext) []tern.Element {
-	if !ctx.HasFooter {
-		return nil
-	}
-	st, ok := parseCodexStateFromFooter(ctx.Footer)
-	if !ok || !st.PlanMode {
-		return nil
-	}
-	return []tern.Element{
-		ui.Row{
-			Common: ui.Common{Key: "planmode", Role: "codex.dock.planmode"},
-			Children: []tern.Element{
-				ui.Badge{Common: ui.Common{Key: "b", Tone: ui.ToneAccent}, Text: "Plan mode"},
-				ui.Text{
-					Common: ui.Common{Key: "h"},
-					Spans:  []ui.Span{{T: "shift+tab to exit", S: "dim"}},
+	var out []tern.Element
+	if ctx.HasFooter {
+		if st, ok := parseCodexStateFromFooter(ctx.Footer); ok && st.PlanMode {
+			out = append(out, ui.Row{
+				Common: ui.Common{Key: "planmode", Role: "codex.dock.planmode"},
+				Children: []tern.Element{
+					ui.Badge{Common: ui.Common{Key: "b", Tone: ui.ToneAccent}, Text: "Plan mode"},
+					ui.Text{
+						Common: ui.Common{Key: "h"},
+						Spans:  []ui.Span{{T: "shift+tab to exit", S: "dim"}},
+					},
 				},
-			},
-		},
+			})
+		}
 	}
+
+	steering := ctx.QueuedMessages.Steering
+	followUp := ctx.QueuedMessages.FollowUps
+	if len(steering) > 0 || len(followUp) > 0 {
+		var qRows []tern.Element
+		if len(steering) > 0 {
+			qRows = append(qRows, ui.Text{
+				Common: ui.Common{Key: "steer.head", Role: "codex.queue.heading"},
+				Spans: []ui.Span{
+					{T: "Steering", S: "accent"},
+					{T: " · submitted after next tool call", S: "dim"},
+				},
+			})
+			for i, m := range steering {
+				qRows = append(qRows, ui.Text{
+					Common: ui.Common{Key: fmt.Sprintf("steer.%d", i), Role: "codex.queue.item"},
+					Spans: []ui.Span{
+						{T: "  ↳ ", S: "accent"},
+						{T: oneLine(m)},
+					},
+				})
+			}
+		}
+		if len(followUp) > 0 {
+			qRows = append(qRows, ui.Text{
+				Common: ui.Common{Key: "follow.head", Role: "codex.queue.heading"},
+				Spans: []ui.Span{
+					{T: "Follow-up", S: "muted"},
+					{T: " · queued for next turn", S: "dim"},
+				},
+			})
+			for i, m := range followUp {
+				qRows = append(qRows, ui.Text{
+					Common: ui.Common{Key: fmt.Sprintf("follow.%d", i), Role: "codex.queue.item"},
+					Spans: []ui.Span{
+						{T: "  ↳ ", S: "muted"},
+						{T: oneLine(m)},
+					},
+				})
+			}
+		}
+		out = append(out, ui.Col{
+			Common:   ui.Common{Key: "queued", Role: "codex.dock.queue"},
+			Children: qRows,
+		})
+	}
+	return out
+}
+
+// codexOverlayMapper maps non-View capturing overlays in RegionOverlay to a
+// native Tern card with real Confirm (Enter) and Close (Esc) buttons wired to
+// OverlayContext.Confirm / OverlayContext.Dismiss (PiG >= 50547432fc).
+func codexOverlayMapper(ctx ternfe.OverlayContext) (tern.Element, bool) {
+	if ctx.Overlay.NonCapturing {
+		return nil, false
+	}
+	var bodyLines []string
+	for _, raw := range ctx.Overlay.Lines {
+		bodyLines = append(bodyLines, tui.StripTerminalSequences(raw))
+	}
+	bodyText := strings.TrimSpace(strings.Join(bodyLines, "\n"))
+	var children []tern.Element
+	if bodyText != "" {
+		children = append(children, ui.Code{
+			Common: ui.Common{Key: "body", Role: "codex.overlay.body"},
+			Lang:   "text",
+			Text:   bodyText,
+		})
+	}
+	var buttons []tern.Element
+	if ctx.Confirm != nil {
+		confirm := ctx.Confirm
+		buttons = append(buttons, ui.Button{
+			Common: ui.Common{
+				Key:     "confirm",
+				Role:    "codex.overlay.confirm",
+				Tone:    ui.ToneAccent,
+				OnClick: func(*tern.Action) { confirm() },
+			},
+			Text: "Confirm",
+		})
+	}
+	if ctx.Dismiss != nil {
+		dismiss := ctx.Dismiss
+		buttons = append(buttons, ui.Button{
+			Common: ui.Common{
+				Key:     "close",
+				Role:    "codex.overlay.close",
+				OnClick: func(*tern.Action) { dismiss() },
+			},
+			Text:    "Close",
+			Variant: ui.ButtonQuiet,
+		})
+	}
+	if len(buttons) > 0 {
+		children = append(children, ui.Row{
+			Common:   ui.Common{Key: "actions", Role: "codex.overlay.actions"},
+			Children: buttons,
+		})
+	}
+	return ui.Card{
+		Common:   ui.Common{Key: ctx.ID, Role: "codex.overlay"},
+		Children: children,
+	}, true
 }
 
 // codexFooterFilter strips the machine-readable "codex-state:" JSON entry from

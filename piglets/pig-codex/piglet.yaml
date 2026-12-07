@@ -28,7 +28,11 @@ strip:
     - /bug
     - /changelog
     - /clone
+    - /compact
+    - /copy
     - /debug
+    - /export
+    - /fork
     - /hotkeys
     - /import
     - /name

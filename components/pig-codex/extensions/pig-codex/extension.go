@@ -177,6 +177,7 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.shutdown = false
 		s.mu.Unlock()
 		if s.approvals != nil {
+			s.approvals.resetSession()
 			s.approvals.setRulesFilePath(rulesPath)
 			if cfg.CodexHome != "" {
 				s.approvals.loadRulesFromFile(filepath.Join(cfg.CodexHome, "rules", "default.rules"))
@@ -186,6 +187,13 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.refreshSessions(ctx)
 		s.publishState(ctx)
 		s.triggerGitProbe(ctx)
+		return nil, nil
+	})
+
+	ext.OnEvent(sdk.EventSessionBeforeSwitch, func(_ sdk.Context, _ map[string]any) (any, error) {
+		if s.approvals != nil {
+			s.approvals.resetSession()
+		}
 		return nil, nil
 	})
 

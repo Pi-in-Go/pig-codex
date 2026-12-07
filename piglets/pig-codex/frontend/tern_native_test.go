@@ -9,8 +9,10 @@ import (
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
 	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+	ternfe "github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend"
 	"github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend/terntest"
 	"github.com/stencil-hq/tern-sdk/go/tern"
+	"github.com/stencil-hq/tern-sdk/go/tern/ui"
 )
 
 func TestTernNativeBrandWelcomeAndStructuredTranscript(t *testing.T) {
@@ -712,4 +714,81 @@ func TestTernOnKeyShiftTabCtrlPAndF2(t *testing.T) {
 		n := terntest.NodeByID(warnOps, "layer.side.warnings")
 		return n != nil && n["k"] == tern.KindKV && terntest.StringProp(n, "role") == "codex.sidebar.warnings"
 	})
+}
+
+// TestTernQueuedMessagesAndOverlayButtons verifies Frame.QueuedMessages
+// rendering in codexDockHeaderNodes and real Confirm/Close buttons in
+// codexOverlayMapper wired to OverlayContext.Confirm / OverlayContext.Dismiss.
+func TestTernQueuedMessagesAndOverlayButtons(t *testing.T) {
+	host := terntest.NewHost(t)
+	host.OpenReady(newCodexNativeFrontend(), nil)
+
+	// 1. Frame.QueuedMessages renders steering + follow-up items in dock header.
+	if err := host.Session().Apply(fe.Frame{
+		Ops: []fe.Op{{
+			Kind:   fe.Insert,
+			Region: fe.RegionDock,
+			ID:     "editor",
+			Index:  0,
+			Node:   fe.Editor{Sendable: true},
+		}},
+		QueuedMessages: &fe.QueuedMessages{
+			Steering:  []string{"focus on tests"},
+			FollowUps: []string{"summarize diff"},
+		},
+	}); err != nil {
+		t.Fatalf("Apply QueuedMessages: %v", err)
+	}
+	var queueOps []any
+	host.Eventually("Frame.QueuedMessages rendered in dock header", func() bool {
+		for _, f := range host.Frames() {
+			if o, ok := f.Body["ops"].([]any); ok {
+				queueOps = append(queueOps, o...)
+			}
+		}
+		raw, _ := json.Marshal(queueOps)
+		s := string(raw)
+		return strings.Contains(s, "focus on tests") && strings.Contains(s, "summarize diff")
+	})
+
+	// 2. Non-View capturing overlay gets real Confirm and Close buttons wired to Env.Act.
+	var confirmed, dismissed bool
+	el, ok := codexOverlayMapper(ternfe.OverlayContext{
+		ID:      "overlay.1",
+		Overlay: fe.Overlay{Lines: []string{"Review changes?"}},
+		Confirm: func() { confirmed = true },
+		Dismiss: func() { dismissed = true },
+	})
+	if !ok {
+		t.Fatalf("expected codexOverlayMapper to handle capturing overlay")
+	}
+	card, ok := el.(ui.Card)
+	if !ok || card.Role != "codex.overlay" {
+		t.Fatalf("expected ui.Card with role codex.overlay, got %#v", el)
+	}
+	var foundConfirm, foundClose bool
+	for _, ch := range card.Children {
+		row, ok := ch.(ui.Row)
+		if !ok || row.Role != "codex.overlay.actions" {
+			continue
+		}
+		for _, btnEl := range row.Children {
+			btn, ok := btnEl.(ui.Button)
+			if !ok {
+				continue
+			}
+			switch btn.Role {
+			case "codex.overlay.confirm":
+				foundConfirm = true
+				btn.OnClick(&tern.Action{})
+			case "codex.overlay.close":
+				foundClose = true
+				btn.OnClick(&tern.Action{})
+			}
+		}
+	}
+	if !foundConfirm || !confirmed || !foundClose || !dismissed {
+		t.Fatalf("expected Confirm and Close buttons to invoke callbacks: confirm=(%v,%v) close=(%v,%v)",
+			foundConfirm, confirmed, foundClose, dismissed)
+	}
 }

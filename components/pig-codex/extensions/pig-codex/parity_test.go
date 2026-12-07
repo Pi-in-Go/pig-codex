@@ -924,4 +924,49 @@ func TestApplyPatchReadOnlyExplicitGrantSafety(t *testing.T) {
 	if isErr, _ := res3["is_error"].(bool); isErr {
 		t.Fatalf("expected second session-approved apply_patch to succeed, got %+v", res3)
 	}
+
+	// 8. /new and EventSessionBeforeSwitch clear session-wide patch approval.
+	h.sendRequest("cmd-new-reset", map[string]any{
+		"method": "command",
+		"tool":   "new",
+		"args":   "",
+	})
+	afterNew := h.sendRequest("apply-after-new", map[string]any{
+		"method":       "tool_call",
+		"tool":         "apply_patch",
+		"tool_call_id": "tc-after-new",
+		"args":         map[string]any{"input": addPatch3},
+	})
+	if isErr, _ := afterNew["is_error"].(bool); !isErr || !strings.Contains(fmt.Sprint(afterNew["content"]), "read-only") {
+		t.Fatalf("expected /new to clear session patch approval, got %+v", afterNew)
+	}
+	// Re-grant session patch approval, then fire EventSessionBeforeSwitch and verify it clears.
+	h.mu.Lock()
+	h.selectQueue = []any{"2. " + ApprovalOptYesDontAskSessionFiles + " (a)"}
+	h.mu.Unlock()
+	_ = h.sendRequest("ev-sess-regrant", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName":   "apply_patch",
+			"toolCallId": "tc-sess-regrant",
+			"input":      map[string]any{"input": addPatch3},
+		},
+	})
+	_ = h.sendRequest("ev-before-switch", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventSessionBeforeSwitch,
+		"handler_id": h.handlers[sdk.EventSessionBeforeSwitch],
+		"args":       map[string]any{},
+	})
+	afterSwitch := h.sendRequest("apply-after-switch", map[string]any{
+		"method":       "tool_call",
+		"tool":         "apply_patch",
+		"tool_call_id": "tc-after-switch",
+		"args":         map[string]any{"input": addPatch3},
+	})
+	if isErr, _ := afterSwitch["is_error"].(bool); !isErr || !strings.Contains(fmt.Sprint(afterSwitch["content"]), "read-only") {
+		t.Fatalf("expected EventSessionBeforeSwitch to clear session patch approval, got %+v", afterSwitch)
+	}
 }
