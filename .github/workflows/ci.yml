@@ -48,6 +48,10 @@ jobs:
             exit 1
           fi
 
+      # The Linux sandbox test runs real bwrap; without it the test is skipped.
+      - name: Install bubblewrap
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+
       - name: Go vet and race tests
         run: |
           set -euo pipefail
@@ -68,7 +72,7 @@ jobs:
             echo "=== go vet $mod ==="
             (cd "$mod" && go vet ./...)
             echo "=== go test -race $mod ==="
-            (cd "$mod" && go test -race -count=1 ./...)
+            (cd "$mod" && go test -race -count=1 -v -run 'OSSandbox|Bwrap|Sandbox' ./... 2>&1 | grep -E '^(=== RUN|--- |\s+.*SKIP|ok|FAIL)|skipped|bwrap' | head -40; go test -race -count=1 ./...)
           done
 
           echo "=== GOOS=windows go vet frontend and extensions ==="

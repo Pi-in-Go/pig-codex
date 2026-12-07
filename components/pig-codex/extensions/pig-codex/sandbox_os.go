@@ -1,6 +1,7 @@
 package pigcodex
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 //go:embed assets/sandbox/*.sbpl
@@ -59,7 +61,7 @@ var (
 // DetectOSSandboxBackend reports the OS-level process sandbox backend available
 // on this host:
 //   - darwin: /usr/bin/sandbox-exec (Seatbelt)
-//   - linux:  bwrap on PATH (verified executable)
+//   - linux:  bwrap on PATH that can really create its namespaces here
 //   - windows / other: OSSandboxNone
 func DetectOSSandboxBackend() OSSandboxBackend {
 	if osSandboxOverride != nil {
@@ -74,7 +76,11 @@ func DetectOSSandboxBackend() OSSandboxBackend {
 				osSandboxDetected = OSSandboxNone
 			}
 		case "linux":
-			if p, err := exec.LookPath("bwrap"); err == nil && p != "" {
+			// bwrap being installed is not enough: where unprivileged user
+			// namespaces are restricted (Ubuntu 24.04's default AppArmor policy,
+			// many containers) every sandboxed command would fail. Such a host has
+			// no OS sandbox, and the policy layer then asks before mutating commands.
+			if p, err := exec.LookPath("bwrap"); err == nil && p != "" && bwrapWorks(p) {
 				osSandboxBwrapPath = p
 				osSandboxDetected = OSSandboxBwrap
 			} else {
@@ -85,6 +91,16 @@ func DetectOSSandboxBackend() OSSandboxBackend {
 		}
 	})
 	return osSandboxDetected
+}
+
+// bwrapWorks runs a no-op under the namespaces BuildBwrapArgs always requests.
+func bwrapWorks(bwrapPath string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, bwrapPath,
+		"--new-session", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+		"--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net", "--cap-drop", "ALL",
+		"--", "/bin/sh", "-c", ":").Run() == nil
 }
 
 // HasOSSandbox reports whether an OS-level process sandbox is active on this host.
