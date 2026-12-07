@@ -1,4 +1,4 @@
-# Pig-Codex Parity Scoreboard (Pass 15)
+# Pig-Codex Parity Scoreboard (Pass 16)
 
 - **Pass 5 (47 static/picker/slash scenarios)**: 15/47 identical (442 diff lines)
 - **Pass 7 (+12 live-turn & approval scenarios)**: 17/61 identical (497 diff lines)
@@ -8,7 +8,8 @@
 - **Pass 12 (Round 12 closures)**: 26/61 identical (452 diff lines)
 - **Pass 13 (Round 13 closures + stub-codex re-records)**: 29/61 identical (437 diff lines)
 - **Pass 14 (Round 14 stub-codex re-records)**: 29/61 identical (425 diff lines)
-- **Pass 15 (Round 15 picker + MCP + stub re-records)**: **31/61 identical (384 diff lines across 61 scenarios)**
+- **Pass 15 (Round 15 picker + MCP + stub re-records)**: 31/61 identical (384 diff lines)
+- **Pass 16 (Round 16 dock-source + stub re-records)**: **31/61 identical (370 diff lines across 61 scenarios)**
 
 Normalization strips ANSI escapes, rule borders, braille welcome art, version/model/tmp-path strings, and measured elapsed durations (`[DUR]`) in `Worked for` lines; elapsed times are measured live, never frozen.
 
@@ -17,13 +18,13 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass4` | `cmd_debug_config` | 25 | diff |
 | `pass4` | `cmd_diff` | 45 | diff |
 | `pass4` | `cmd_init_prefix` | 0 | identical |
-| `pass4` | `cmd_mcp` | 9 | diff |
+| `pass4` | `cmd_mcp` | 8 | diff |
 | `pass4` | `cmd_model` | 43 | diff |
 | `pass4` | `cmd_model_down_esc` | 0 | identical |
 | `pass4` | `cmd_permissions` | 6 | diff |
 | `pass4` | `cmd_permissions_down_esc` | 0 | identical |
 | `pass4` | `cmd_plan_prefix` | 0 | identical |
-| `pass4` | `cmd_plugins` | 22 | diff |
+| `pass4` | `cmd_plugins` | 10 | diff |
 | `pass4` | `cmd_ps` | 0 | identical |
 | `pass4` | `cmd_pwd` | 0 | identical |
 | `pass4` | `cmd_resume` | 16 | diff |
@@ -44,7 +45,7 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass4` | `slash_popup_down` | 13 | diff |
 | `pass4` | `slash_popup_esc` | 0 | identical |
 | `pass4` | `startup_122x40` | 0 | identical |
-| `pass4-80x24` | `cmd_status_80x24` | 21 | diff |
+| `pass4-80x24` | `cmd_status_80x24` | 20 | diff |
 | `pass4-80x24` | `key_shortcuts_80x24` | 23 | diff |
 | `pass4-80x24` | `slash_popup_80x24` | 13 | diff |
 | `pass4-80x24` | `startup_80x24` | 0 | identical |

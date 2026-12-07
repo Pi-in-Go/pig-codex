@@ -1466,8 +1466,22 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 			cp := v
 			editor = &cp
 		case fe.Lines:
+			// When a capturing overlay is active, PiG's TuiSurface.dockEntries
+			// (tui_surface.go:670-679) collapses the entire dock into a single
+			// "dock" Lines blob. Skip it by source when a capturing overlay is
+			// open. When an extension mounts a non-overlay ui.custom component
+			// in the editor's place (e.g., pig-mcp-adapter), PiG also collapses
+			// the custom component + stock statusLine into "dock" with no
+			// structured Editor/Footer nodes; in that case strip only the exact
+			// 2-line stock statusLine tail.
 			if n.ID == "dock" {
-				dockAbove = append(dockAbove, filterDockLines(v.Lines)...)
+				if !s.hasCapturingOverlayLocked() {
+					lines := filterDockLines(v.Lines)
+					if editor == nil && selector == nil && settings == nil {
+						lines = stripCollapsedStockStatusLine(lines)
+					}
+					dockAbove = append(dockAbove, lines...)
+				}
 			} else if n.ID == "dock.below" {
 				dockBelow = append(dockBelow, filterDockLines(v.Lines)...)
 			}
@@ -1633,21 +1647,53 @@ func filterDockLines(lines []string) []string {
 		if plain == "" || strings.Contains(plain, codexStatePrefix) {
 			continue
 		}
-		// Suppress PiG's stock bottom status bar when it leaks into dock.below
-		// alongside extension overlays (e.g., pig-mcp-adapter).
-		if isStockPigFooterLine(plain) {
-			continue
-		}
 		out = append(out, line)
 	}
 	return out
 }
 
-func isStockPigFooterLine(plain string) bool {
-	if strings.Contains(plain, "%/") && strings.Contains(plain, "(") && strings.Contains(plain, "•") {
-		return true
+// stripCollapsedStockStatusLine strips PiG's 2-line stock statusLine
+// (`<cwd>` followed by `<pct>%/<ctx> ... (<provider>) <model> • <effort>`) ONLY
+// from the tail of a collapsed "dock" blob produced when ui.custom replaces the
+// editor (tui_surface.go:670-679). Normal widget lines are untouched.
+func stripCollapsedStockStatusLine(lines []string) []string {
+	end := len(lines)
+	for end > 0 && strings.TrimSpace(tui.StripTerminalSequences(lines[end-1])) == "" {
+		end--
 	}
-	return false
+	if end == 0 {
+		return lines
+	}
+	lastPlain := strings.TrimSpace(tui.StripTerminalSequences(lines[end-1]))
+	if !isExactStockPigUsageLine(lastPlain) {
+		return lines
+	}
+	cut := end - 1
+	if cut > 0 {
+		prevPlain := strings.TrimSpace(tui.StripTerminalSequences(lines[cut-1]))
+		if strings.HasPrefix(prevPlain, "/") || strings.HasPrefix(prevPlain, "~") {
+			cut--
+		}
+	}
+	return lines[:cut]
+}
+
+// isExactStockPigUsageLine matches PiG's exact stock statusLine usage/model row:
+// "<num>%/<ctx> ... (<provider>) <model> • <effort>" (or "$<cost> ... <num>%/<ctx>").
+func isExactStockPigUsageLine(plain string) bool {
+	hasPctCtx := false
+	for _, tok := range strings.Fields(plain) {
+		if idx := strings.Index(tok, "%/"); idx > 0 && idx+2 < len(tok) {
+			if tok[0] >= '0' && tok[0] <= '9' {
+				hasPctCtx = true
+				break
+			}
+		}
+	}
+	if !hasPctCtx {
+		return false
+	}
+	return strings.Contains(plain, "   ") && strings.Contains(plain, ") ") && strings.Contains(plain, " • ")
 }
 
 // formatSlashPopupRows converts PiG's stock autocomplete popup rows into

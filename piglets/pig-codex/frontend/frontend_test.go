@@ -1701,3 +1701,67 @@ func TestApprovalShortcutKeysAndWorkedForMarkdownParity(t *testing.T) {
 		t.Errorf("expected borderless code block, got:\n%s", plain)
 	}
 }
+
+// TestCapturingOverlaySkipsCollapsedDockBlobAndPreservesExtensionWidget verifies
+// that when a capturing overlay (e.g. pig-mcp-adapter) is active, PiG's collapsed
+// "dock" Lines blob (containing the stock statusLine) is excluded by source,
+// while normal extension widget lines containing "%/", "(" and "•" survive when
+// no capturing overlay is open.
+func TestCapturingOverlaySkipsCollapsedDockBlobAndPreservesExtensionWidget(t *testing.T) {
+	cs, _ := openTestSession(t, 100, 24, map[string]string{"HOME": "/home/tester"})
+	widgetLine := "coverage 85.0%/100% (tests) • passing"
+
+	// 1. Without a capturing overlay, extension widget lines with %/, (, • survive.
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "dock", Index: 0, Node: fe.Lines{Lines: []string{widgetLine}}},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 1, Node: fe.Editor{Sendable: true}},
+		},
+	})
+	cs.mu.Lock()
+	linesOpen, _, _, _ := cs.renderFrameLocked(100, 24)
+	cs.mu.Unlock()
+	plainOpen := tui.StripTerminalSequences(strings.Join(linesOpen, "\n"))
+	if !strings.Contains(plainOpen, widgetLine) {
+		t.Fatalf("extension widget line with %%/(/• should survive without capturing overlay; got:\n%s", plainOpen)
+	}
+
+	// 2. With a capturing overlay open, PiG collapses the dock (including its
+	//    stock statusLine) into a single "dock" Lines blob; it must be excluded
+	//    by source, not by matching text.
+	stockFooter := "0.0%/128k (auto)                    (stub) stub-codex • medium"
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Remove, Region: fe.RegionDock, ID: "editor"},
+			{Kind: fe.Update, Region: fe.RegionDock, ID: "dock", Node: fe.Lines{Lines: []string{"/tmp/work", stockFooter}}},
+			{Kind: fe.Insert, Region: fe.RegionOverlay, ID: "overlay.mcp", Index: 0, Node: fe.Overlay{
+				Lines:  []string{"MCP servers", "No MCP servers configured."},
+				Anchor: "center",
+			}},
+		},
+	})
+	cs.mu.Lock()
+	linesOv, _, _, _ := cs.renderFrameLocked(100, 24)
+	cs.mu.Unlock()
+	plainOv := tui.StripTerminalSequences(strings.Join(linesOv, "\n"))
+	if strings.Contains(plainOv, "0.0%/128k") || strings.Contains(plainOv, "/tmp/work") {
+		t.Fatalf("collapsed dock blob leaked while capturing overlay was open:\n%s", plainOv)
+	}
+	if !strings.Contains(plainOv, "MCP servers") {
+		t.Fatalf("expected capturing overlay content to render:\n%s", plainOv)
+	}
+
+	// 3. When ui.custom replaces the editor without an overlay (e.g., pig-mcp-adapter),
+	//    stripCollapsedStockStatusLine strips only the exact 2-line stock tail,
+	//    while preserving custom widget lines that happen to contain "%/", "(", "•".
+	custom := []string{
+		"MCP servers",
+		"coverage 85.0%/100% (tests) • passing",
+		"/tmp/work",
+		"0.0%/128k (auto)                    (stub) stub-codex • medium",
+	}
+	got := stripCollapsedStockStatusLine(custom)
+	if len(got) != 2 || got[0] != "MCP servers" || got[1] != "coverage 85.0%/100% (tests) • passing" {
+		t.Fatalf("stripCollapsedStockStatusLine = %#v, want first 2 lines preserved", got)
+	}
+}

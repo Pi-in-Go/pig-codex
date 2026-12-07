@@ -347,6 +347,9 @@ func TestApprovalsChoicesSessionAndPrefixRulePersistence(t *testing.T) {
 	if blocked, _ := tcr["block"].(bool); !blocked {
 		t.Fatalf("expected decline option to block command, got %+v", ev5)
 	}
+	if reason, _ := tcr["reason"].(string); !strings.Contains(reason, "user declined exec_command") {
+		t.Fatalf("expected decline reason, got %q", reason)
+	}
 
 	// 5. Patch approval with numbered "Yes, and don't ask again for these files" caches for session.
 	h.mu.Lock()

@@ -518,8 +518,11 @@ func (s *codexRuntime) promptExecApproval(
 		}
 		entries = append(entries, choiceEntry{label: sessionLabel, shortcut: "(a)", kind: "session"})
 	}
+	// Upstream omits Decline for ordinary command approvals
+	// (protocol/src/approvals.rs:411-418); Decline is only included for
+	// managed-policy `NeedsHumanApproval` / `ExecApprovalKind::HumanCommand`
+	// (core/src/tools/approvals.rs:845-851, core/src/exec_policy.rs:471).
 	entries = append(entries, choiceEntry{label: ApprovalOptNoTellCodexDifferently, shortcut: "(esc)", kind: "cancel"})
-
 	options := make([]string, len(entries))
 	kindByLabel := make(map[string]string, len(entries)*3)
 	for i, e := range entries {
