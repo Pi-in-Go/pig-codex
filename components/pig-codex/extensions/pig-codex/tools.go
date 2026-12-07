@@ -13,20 +13,15 @@ import (
 	_ "image/png"
 	"mime"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/MichaelKinsy/PiG/extensions/sdk"
 )
 
 const (
-	defaultShellTimeout = 30 * time.Second
-	maxShellTimeout     = 10 * time.Minute
-	maxShellOutputBytes = 256 * 1024 // 256 KiB cap
-	maxImageBytes       = 10 * 1024 * 1024
+	maxImageBytes = 10 * 1024 * 1024
 )
 
 // PlanStep represents a single step in Codex's live task plan.
@@ -59,78 +54,6 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 	}
 	_, _ = c.buf.Write(p)
 	return origLen, nil
-}
-
-// ShellExecResult is the structured result of RunShellCommand.
-type ShellExecResult struct {
-	Output    string `json:"output"`
-	ExitCode  int    `json:"exit_code"`
-	TimedOut  bool   `json:"timed_out,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
-}
-
-// RunShellCommand executes a command with context timeout, 256 KiB output cap,
-// and Unix process-group cleanup.
-func RunShellCommand(parent context.Context, workdir, command string, timeout time.Duration) (ShellExecResult, error) {
-	if strings.TrimSpace(command) == "" {
-		return ShellExecResult{}, errors.New("command must not be empty")
-	}
-	if timeout <= 0 {
-		timeout = defaultShellTimeout
-	}
-	if timeout > maxShellTimeout {
-		timeout = maxShellTimeout
-	}
-	if parent == nil {
-		parent = context.Background()
-	}
-
-	ctx, cancel := context.WithTimeout(parent, timeout)
-	defer cancel()
-
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd.exe", "/C", command)
-	} else {
-		shell := "/bin/sh"
-		if _, err := os.Stat("/bin/bash"); err == nil {
-			shell = "/bin/bash"
-		}
-		cmd = exec.CommandContext(ctx, shell, "-lc", command)
-	}
-	if workdir != "" {
-		cmd.Dir = workdir
-	}
-	configureProcGroup(cmd)
-	cmd.WaitDelay = 2 * time.Second
-
-	out := &cappedBuffer{limit: maxShellOutputBytes}
-	cmd.Stdout = out
-	cmd.Stderr = out
-
-	err := cmd.Run()
-	res := ShellExecResult{
-		Output:    out.buf.String(),
-		Truncated: out.truncated,
-	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		res.TimedOut = true
-		res.ExitCode = 124
-		if res.Output != "" && !strings.HasSuffix(res.Output, "\n") {
-			res.Output += "\n"
-		}
-		res.Output += fmt.Sprintf("[command timed out after %s]", timeout)
-		return res, nil
-	}
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			res.ExitCode = exitErr.ExitCode()
-			return res, nil
-		}
-		return res, err
-	}
-	return res, nil
 }
 
 func unifiedExecOutputSchema() sdk.Schema {

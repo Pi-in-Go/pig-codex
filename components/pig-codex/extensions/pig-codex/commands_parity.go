@@ -283,6 +283,9 @@ func (s *codexRuntime) cmdRollout(ctx sdk.Context) error {
 	return sendCommandOutput(ctx, "No rollout file path for this session.")
 }
 
+// writeClipboardText invokes a fixed OS clipboard helper (pbcopy / wl-copy / xclip / clip)
+// with user-initiated /copy text on stdin; outside the agent sandbox because it does not
+// execute model-supplied commands.
 func writeClipboardText(text string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {

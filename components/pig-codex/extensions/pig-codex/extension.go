@@ -914,6 +914,7 @@ func probeGitStatus(parent context.Context, cwd string) (branch string, dirty bo
 	ctx, cancel := context.WithTimeout(parent, gitProbeTimeout)
 	defer cancel()
 
+	// Fixed read-only git probe for statusline branch/dirty indicator (not model-supplied).
 	brCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD")
 	brCmd.Dir = cwd
 	brOut, err := brCmd.Output()
@@ -922,6 +923,7 @@ func probeGitStatus(parent context.Context, cwd string) (branch string, dirty bo
 	}
 	branch = strings.TrimSpace(string(brOut))
 
+	// Fixed read-only git status probe for statusline dirty indicator (not model-supplied).
 	stCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "status", "--porcelain")
 	stCmd.Dir = cwd
 	stOut, err := stCmd.Output()
@@ -1026,6 +1028,7 @@ func (s *codexRuntime) cmdReview(ctx sdk.Context, args string) error {
 		}
 		runCtx, cancel := context.WithTimeout(context.Background(), gitProbeTimeout)
 		defer cancel()
+		// Fixed read-only git merge-base lookup for user-invoked /review base (not model-supplied).
 		mbCmd := exec.CommandContext(runCtx, "git", "--no-optional-locks", "merge-base", "HEAD", branch)
 		mbCmd.Dir = cwd
 		if out, err := mbCmd.Output(); err == nil {
@@ -1321,13 +1324,14 @@ func (s *codexRuntime) cmdDiff(ctx sdk.Context, args string) error {
 	runCtx, cancel := context.WithTimeout(context.Background(), gitDiffTimeout)
 	defer cancel()
 
-	// Check if cwd is inside a git repository first.
+	// Fixed read-only git probes for user-invoked /diff (not model-supplied).
 	checkCmd := exec.CommandContext(runCtx, "git", "--no-optional-locks", "rev-parse", "--is-inside-work-tree")
 	checkCmd.Dir = cwd
 	if out, err := checkCmd.Output(); err != nil || strings.TrimSpace(string(out)) != "true" {
 		return sendCommandOutput(ctx, "Not a git repository.")
 	}
 
+	// Fixed read-only git status for untracked file listing in user-invoked /diff.
 	statusCmd := exec.CommandContext(runCtx, "git", "--no-optional-locks", "status", "--short")
 	statusCmd.Dir = cwd
 	statusOut, _ := statusCmd.Output()
@@ -1342,6 +1346,7 @@ func (s *codexRuntime) cmdDiff(ctx sdk.Context, args string) error {
 	if extra := strings.Fields(args); len(extra) > 0 {
 		gitArgs = append(gitArgs, extra...)
 	}
+	// Fixed read-only git diff for user-invoked /diff.
 	diffCmd := exec.CommandContext(runCtx, "git", gitArgs...)
 	diffCmd.Dir = cwd
 	buf := &cappedBuffer{limit: maxGitDiffBytes}

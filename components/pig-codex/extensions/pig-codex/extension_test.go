@@ -329,14 +329,25 @@ func TestPolicyEvaluator(t *testing.T) {
 	}
 }
 
-// ── Test 4: shell_command timeout & output cap ───────────────────────────────
+// ── Test 4: sandboxed execManager command & yield/stop ────────────────────────
 
 func TestRunShellCommandTimeoutAndSuccess(t *testing.T) {
 	ws := t.TempDir()
+	mgr := newExecManager()
+	defer mgr.stopAll()
+	noLogin := false
+	sbCfg := &ExecSandboxConfig{
+		Mode:          SandboxWorkspaceWrite,
+		WorkspaceRoot: ws,
+		Workdir:       ws,
+	}
 
-	res, err := RunShellCommand(context.Background(), ws, "echo hello-codex", 5*time.Second)
+	res, err := mgr.start(context.Background(), ws, "echo hello-codex", 10000, 0, ExecStartOptions{
+		Login:   &noLogin,
+		Sandbox: sbCfg,
+	})
 	if err != nil {
-		t.Fatalf("RunShellCommand echo: %v", err)
+		t.Fatalf("execManager echo: %v", err)
 	}
 	if res.ExitCode != 0 || !strings.Contains(res.Output, "hello-codex") {
 		t.Fatalf("unexpected echo result: %+v", res)
@@ -346,12 +357,18 @@ func TestRunShellCommandTimeoutAndSuccess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		sleepCmd = "ping -n 6 127.0.0.1 >NUL"
 	}
-	res, err = RunShellCommand(context.Background(), ws, sleepCmd, 150*time.Millisecond)
+	res, err = mgr.start(context.Background(), ws, sleepCmd, 250, 0, ExecStartOptions{
+		Login:   &noLogin,
+		Sandbox: sbCfg,
+	})
 	if err != nil {
-		t.Fatalf("RunShellCommand timeout: %v", err)
+		t.Fatalf("execManager yield: %v", err)
 	}
-	if !res.TimedOut || res.ExitCode != 124 {
-		t.Fatalf("expected timeout exit 124, got %+v", res)
+	if !res.Running || res.SessionID <= 0 {
+		t.Fatalf("expected running background session after yield, got %+v", res)
+	}
+	if !mgr.stop(res.SessionID) {
+		t.Fatalf("expected mgr.stop(%d) to terminate running session", res.SessionID)
 	}
 }
 

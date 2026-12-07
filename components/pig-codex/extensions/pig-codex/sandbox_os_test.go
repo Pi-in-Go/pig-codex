@@ -3,6 +3,7 @@ package pigcodex
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -120,6 +121,73 @@ func TestRealOSSandboxContainment(t *testing.T) {
 			t.Errorf("read-only %s created %s!", tc.name, roTarget)
 			_ = os.Remove(roTarget)
 		}
+	}
+}
+
+// TestRealLinuxBwrapContainment runs real bwrap processes on Linux when bwrap
+// is on PATH (and skips with a reason on non-Linux or when bwrap is absent or
+// user namespaces are blocked in the container).
+func TestRealLinuxBwrapContainment(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skipf("Linux bwrap real-process test skipped on %s", runtime.GOOS)
+	}
+	bwrapPath, err := exec.LookPath("bwrap")
+	if err != nil {
+		t.Skipf("bwrap not found on PATH: %v", err)
+	}
+	// Verify user namespaces work in this environment before asserting containment.
+	if out, err := exec.Command(bwrapPath, "--unshare-user", "--ro-bind", "/", "/", "/bin/true").CombinedOutput(); err != nil {
+		t.Skipf("bwrap cannot create user namespace in this environment: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+
+	ws := t.TempDir()
+	homeDir, err := os.UserHomeDir()
+	if err != nil || homeDir == "" {
+		t.Skip("no HOME directory available for outside-workspace probe")
+	}
+	outsideDir, err := os.MkdirTemp(homeDir, ".pig-codex-bwrap-out-*")
+	if err != nil {
+		t.Fatalf("create outside dir: %v", err)
+	}
+	defer os.RemoveAll(outsideDir)
+	gitDir := filepath.Join(ws, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := newExecManager()
+	defer mgr.stopAll()
+	noLogin := false
+	run := func(mode SandboxMode, cmd string) ExecOutputResult {
+		t.Helper()
+		res, err := mgr.start(context.Background(), ws, cmd, 10000, 0, ExecStartOptions{
+			Shell: "/bin/sh",
+			Login: &noLogin,
+			Sandbox: &ExecSandboxConfig{
+				Mode:          mode,
+				WorkspaceRoot: ws,
+				Workdir:       ws,
+				NetworkAccess: false,
+			},
+		})
+		if err != nil {
+			t.Fatalf("execManager.start(%s, %q): %v", mode, cmd, err)
+		}
+		return res
+	}
+
+	if res := run(SandboxWorkspaceWrite, "echo ok > "+filepath.Join(ws, "ok.txt")); res.ExitCode != 0 {
+		t.Fatalf("workspace-write inside ws failed: %+v", res)
+	}
+	outFile := filepath.Join(outsideDir, "nope.txt")
+	if res := run(SandboxWorkspaceWrite, "echo nope > "+outFile); res.ExitCode == 0 {
+		t.Fatalf("workspace-write allowed write outside workspace: %s", outFile)
+	}
+	if res := run(SandboxWorkspaceWrite, "echo pwn > "+filepath.Join(gitDir, "hook")); res.ExitCode == 0 {
+		t.Fatalf("workspace-write allowed write inside .git")
+	}
+	if res := run(SandboxReadOnly, "echo x > "+filepath.Join(ws, "ro.txt")); res.ExitCode == 0 {
+		t.Fatalf("read-only allowed write inside workspace")
 	}
 }
 
