@@ -50,22 +50,23 @@ const (
 // approvalStore manages in-session approval grants and persistent prefix rules
 // written to Pig-owned rules files (never mutating ~/.codex/config.toml).
 type approvalStore struct {
-	mu              sync.RWMutex
-	sessionCommands map[string]bool
-	sessionPatchOK  bool
-	patchGrants     map[string]int
-	sessionPerms    map[string]bool
-	turnPerms       map[string]bool
-	allowedPrefixes [][]string
-	rulesFilePath   string
+	mu                sync.RWMutex
+	sessionCommands   map[string]bool
+	sessionPatchFiles map[string]bool
+	patchGrants       map[string]int
+	sessionPerms      map[string]bool
+	turnPerms         map[string]bool
+	allowedPrefixes   [][]string
+	rulesFilePath     string
 }
 
 func newApprovalStore() *approvalStore {
 	return &approvalStore{
-		sessionCommands: map[string]bool{},
-		patchGrants:     map[string]int{},
-		sessionPerms:    map[string]bool{},
-		turnPerms:       map[string]bool{},
+		sessionCommands:   map[string]bool{},
+		sessionPatchFiles: map[string]bool{},
+		patchGrants:       map[string]int{},
+		sessionPerms:      map[string]bool{},
+		turnPerms:         map[string]bool{},
 	}
 }
 
@@ -78,7 +79,7 @@ func (a *approvalStore) setRulesFilePath(path string) {
 func (a *approvalStore) resetSession() {
 	a.mu.Lock()
 	a.sessionCommands = map[string]bool{}
-	a.sessionPatchOK = false
+	a.sessionPatchFiles = map[string]bool{}
 	a.patchGrants = map[string]int{}
 	a.sessionPerms = map[string]bool{}
 	a.turnPerms = map[string]bool{}
@@ -241,10 +242,21 @@ func (a *approvalStore) isCommandApproved(cmd string) bool {
 	return false
 }
 
-func (a *approvalStore) isPatchApprovedForSession() bool {
+// isPatchApprovedForSession returns true iff paths is non-empty and EVERY
+// resolved path touched by the patch has been approved for this session,
+// matching upstream codex-rs/core/src/tools/sandboxing.rs:with_cached_approval.
+func (a *approvalStore) isPatchApprovedForSession(paths []string) bool {
+	if len(paths) == 0 {
+		return false
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.sessionPatchOK
+	for _, p := range paths {
+		if !a.sessionPatchFiles[p] {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *approvalStore) approveCommandForSession(cmd string) {
@@ -257,9 +269,21 @@ func (a *approvalStore) approveCommandForSession(cmd string) {
 	a.mu.Unlock()
 }
 
-func (a *approvalStore) approvePatchForSession() {
+// approvePatchFilesForSession records per-file session approval for each
+// resolved workspace path touched by an approved patch.
+func (a *approvalStore) approvePatchFilesForSession(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
 	a.mu.Lock()
-	a.sessionPatchOK = true
+	if a.sessionPatchFiles == nil {
+		a.sessionPatchFiles = map[string]bool{}
+	}
+	for _, p := range paths {
+		if p != "" {
+			a.sessionPatchFiles[p] = true
+		}
+	}
 	a.mu.Unlock()
 }
 
@@ -284,14 +308,23 @@ func (a *approvalStore) grantPatchOnce(toolCallID, patchText string) {
 	a.mu.Unlock()
 }
 
-// consumePatchGrant returns true if patch execution is explicitly authorized
-// (either via session-wide patch approval or by consuming a single-use grant
-// recorded by the EventToolCall approval gate).
-func (a *approvalStore) consumePatchGrant(toolCallID, patchText string) bool {
+// consumePatchGrant returns true if patch execution is explicitly authorized:
+// either every resolved file in paths is approved for this session, or a
+// single-use grant recorded by the EventToolCall approval gate is consumed.
+func (a *approvalStore) consumePatchGrant(toolCallID, patchText string, paths []string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.sessionPatchOK {
-		return true
+	if len(paths) > 0 {
+		allApproved := true
+		for _, p := range paths {
+			if !a.sessionPatchFiles[p] {
+				allApproved = false
+				break
+			}
+		}
+		if allApproved {
+			return true
+		}
 	}
 	for _, key := range []string{
 		patchGrantKey(toolCallID, ""),
@@ -539,8 +572,14 @@ func emitApprovalNotice(ctx sdk.Context, msg string) {
 // When the user approves once, it records an explicit single-use grant keyed to
 // toolCallID (or patchText hash) in s.approvals so applyPatchTool only upgrades
 // a read-only sandbox when an explicit grant is present.
-func (s *codexRuntime) promptPatchApproval(ctx sdk.Context, toolCallID, patchText, detail, reason string) (bool, string) {
-	if s.approvals != nil && s.approvals.isPatchApprovedForSession() {
+func (s *codexRuntime) promptPatchApproval(ctx sdk.Context, root, toolCallID, patchText, detail, reason string) (bool, string) {
+	var targetPaths []string
+	if strings.TrimSpace(patchText) != "" && strings.TrimSpace(root) != "" {
+		if paths, err := ExtractPatchTargetPaths(root, patchText); err == nil {
+			targetPaths = paths
+		}
+	}
+	if s.approvals != nil && len(targetPaths) > 0 && s.approvals.isPatchApprovedForSession(targetPaths) {
 		return false, ""
 	}
 	if !ctx.HasUI() {
@@ -586,7 +625,11 @@ func (s *codexRuntime) promptPatchApproval(ctx sdk.Context, toolCallID, patchTex
 		return false, ""
 	case "session":
 		if s.approvals != nil {
-			s.approvals.approvePatchForSession()
+			if len(targetPaths) > 0 {
+				s.approvals.approvePatchFilesForSession(targetPaths)
+			} else {
+				s.approvals.grantPatchOnce(toolCallID, patchText)
+			}
 		}
 		return false, ""
 	default:

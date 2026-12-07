@@ -793,11 +793,12 @@ func (s *codexRuntime) applyPatchTool(ctx sdk.Context, params map[string]any) (a
 		return sdk.ToolResult{Content: "blocked: " + verdict.Reason, IsError: true}, nil
 	}
 	// Upgrade a read-only sandbox to workspace-write ONLY if the EventToolCall gate
-	// recorded an explicit single-use or session-wide approval grant for this call.
-	// Without a grant (direct call, hook failure, or bypass), read-only stands.
+	// recorded an explicit single-use grant or per-file session approval covering
+	// every file touched by this patch. Without a grant, read-only stands.
 	effectiveSB := sb
 	if sb == SandboxReadOnly {
-		if s.approvals != nil && s.approvals.consumePatchGrant(ctx.ToolCallID(), patchText) {
+		targetPaths, pathErr := ExtractPatchTargetPaths(root, patchText)
+		if pathErr == nil && s.approvals != nil && s.approvals.consumePatchGrant(ctx.ToolCallID(), patchText, targetPaths) {
 			effectiveSB = SandboxWorkspaceWrite
 		}
 	}

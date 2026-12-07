@@ -296,6 +296,51 @@ func isHunkHeader(trimmed string) bool {
 		strings.HasPrefix(trimmed, updateFileMarker)
 }
 
+// ExtractPatchTargetPaths parses patchText and returns the sorted, deduplicated
+// canonical paths of every file touched by the patch (adds, deletes, updates,
+// and both source and destination of moves), verified to lie inside workspaceRoot.
+func ExtractPatchTargetPaths(workspaceRoot, patchText string) ([]string, error) {
+	hunks, err := ParsePatch(patchText)
+	if err != nil {
+		return nil, err
+	}
+	if len(hunks) == 0 {
+		return nil, errors.New("patch contains no file operations")
+	}
+	absRoot, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace root: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(absRoot); err == nil {
+		absRoot = resolved
+	}
+	seen := make(map[string]struct{}, len(hunks))
+	paths := make([]string, 0, len(hunks))
+	addResolved := func(rel string) error {
+		target, err := resolveContainedPath(absRoot, rel, false)
+		if err != nil {
+			return err
+		}
+		if _, ok := seen[target]; !ok {
+			seen[target] = struct{}{}
+			paths = append(paths, target)
+		}
+		return nil
+	}
+	for _, h := range hunks {
+		if err := addResolved(h.Path); err != nil {
+			return nil, err
+		}
+		if h.MovePath != "" {
+			if err := addResolved(h.MovePath); err != nil {
+				return nil, err
+			}
+		}
+	}
+	slices.Sort(paths)
+	return paths, nil
+}
+
 // ApplyPatch parses and applies a V4A patch within workspaceRoot, enforcing sandboxMode.
 func ApplyPatch(workspaceRoot string, sandbox SandboxMode, patchText string) (PatchResult, error) {
 	if sandbox == SandboxReadOnly {

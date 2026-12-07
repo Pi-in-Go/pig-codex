@@ -1453,9 +1453,11 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 
 	isApprovalModal := selector != nil && isCodexApprovalSelector(*selector)
 	composerHasText := editor != nil && editor.Text != ""
+	composerShellMode := editor != nil && strings.HasPrefix(editor.Text, "!")
+	composerPopupOpen := editor != nil && (editor.Autocomplete != nil && len(editor.Autocomplete.Items) > 0 || (strings.HasPrefix(editor.Text, "/") && len(dockBelow) > 0) || (strings.Contains(editor.Text, "@") && len(dockBelow) > 0))
 	var footerLines []string
 	if !isApprovalModal {
-		footerLines = s.renderCodexFooterLocked(cols, working, composerHasText)
+		footerLines = s.renderCodexFooterLocked(cols, working, composerHasText, composerShellMode, composerPopupOpen)
 	}
 	if rows <= 5 && len(footerLines) > 1 {
 		// At ultra-compact heights (e.g. 18x5), keep 3 composer rows + 2 footer rows = 5 rows!
@@ -2414,21 +2416,21 @@ func computeWindow(total, selected, budget int) (start, end, above, below int) {
 //
 //	Line 1:  <Model> <effort> · <cwd relativized to ~> [· <gitBranch>] [· ctx <N>%] [· <sandbox>]
 //	Line 2:  ← for agents · ? for shortcuts        [⚠ N warning · f2 to view | Plan mode (shift+tab)]
-func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working, composerHasText bool) []string {
+func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working, composerHasText, composerShellMode, composerPopupOpen bool) []string {
 	// Line 1: render configured statusline items in order (upstream status_line items).
 	segments := s.renderStatuslineSegmentsLocked()
 	pal := s.paletteLocked()
 	line1Text := "  " + strings.Join(segments, " · ")
 	line1 := s.style(pal.fgMuted, tui.TruncateToWidth(line1Text, cols, "…", false))
-
 	warns := s.activeWarningsLocked()
-	if composerHasText && working == nil && len(warns) == 0 && !s.codexState.PlanMode {
-		// Upstream hides the shortcut hint line while typing in the composer.
+	if (composerPopupOpen || (composerHasText && !composerShellMode)) && working == nil && len(warns) == 0 && !s.codexState.PlanMode {
+		// Upstream hides the hint line while typing a non-shell draft or browsing a popup while idle.
 		return []string{line1}
 	}
 
-	// Line 2: left hint + right-aligned warning badge or plan mode indicator.
-	// Upstream shows "← for agents · ? for shortcuts" when >1 sessions/agents exist, else "? for shortcuts".
+	// Line 2: left hint + right-aligned warning badge, Shell mode, or plan mode indicator.
+	// Upstream shows "  tab to queue message" while working with a draft,
+	// "  esc to interrupt" while working with an empty composer, and "? for shortcuts" when idle & empty.
 	leftText := "  ? for shortcuts"
 	if len(s.codexState.Sessions) > 1 {
 		leftText = "  ← for agents · ? for shortcuts"
@@ -2437,11 +2439,17 @@ func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working, co
 		leftText = ""
 	}
 	if working != nil {
-		leftText = "  esc to interrupt"
+		if composerHasText {
+			leftText = "  tab to queue message"
+		} else {
+			leftText = "  esc to interrupt"
+		}
 	}
 	left := s.style(ansiDim+pal.fgMuted, leftText)
 	right := ""
-	if s.codexState.PlanMode && len(warns) > 0 {
+	if composerShellMode {
+		right = s.style(pal.fgError, "Shell mode") + " "
+	} else if s.codexState.PlanMode && len(warns) > 0 {
 		word := "warning"
 		if len(warns) > 1 {
 			word = "warnings"
@@ -2560,11 +2568,13 @@ func (s *codexSession) renderStatuslineSegmentsLocked() []string {
 }
 
 func (s *codexSession) effectiveModelLocked() string {
-	if s.codexState.Model != "" {
-		return s.codexState.Model
+	if m := strings.TrimSpace(s.codexState.Model); m != "" && !strings.EqualFold(m, "unknown") {
+		return m
 	}
-	if s.lastFooter != nil && s.lastFooter.Model != "" {
-		return s.lastFooter.Model
+	if s.lastFooter != nil {
+		if m := strings.TrimSpace(s.lastFooter.Model); m != "" && !strings.EqualFold(m, "unknown") {
+			return m
+		}
 	}
 	return ""
 }

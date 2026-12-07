@@ -225,9 +225,9 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 			input, _ = data["args"].(map[string]any)
 		}
 
-		pol, sb, _ := s.policyAndRoot(ctx)
+		pol, sb, root := s.policyAndRoot(ctx)
 		verdict := EvaluateToolCall(pol, sb, toolName, input)
-		if blocked, reason := s.enforceToolApproval(ctx, toolCallID, toolName, input, verdict); blocked {
+		if blocked, reason := s.enforceToolApproval(ctx, root, toolCallID, toolName, input, verdict); blocked {
 			return map[string]any{
 				"block":  true,
 				"reason": reason,
@@ -810,7 +810,7 @@ func (s *codexRuntime) buildPromptSection() string {
 	return strings.Join(parts, "\n\n")
 }
 
-func (s *codexRuntime) enforceToolApproval(ctx sdk.Context, toolCallID, toolName string, input map[string]any, verdict PolicyVerdict) (bool, string) {
+func (s *codexRuntime) enforceToolApproval(ctx sdk.Context, root, toolCallID, toolName string, input map[string]any, verdict PolicyVerdict) (bool, string) {
 	switch verdict.Decision {
 	case DecisionAllow:
 		return false, ""
@@ -830,9 +830,9 @@ func (s *codexRuntime) enforceToolApproval(ctx sdk.Context, toolCallID, toolName
 			if strings.TrimSpace(patchText) == "" {
 				patchText = stringParam(input, "patch")
 			}
-			return s.promptPatchApproval(ctx, toolCallID, patchText, summarizeToolCallDetail(toolName, input), verdict.Reason)
+			return s.promptPatchApproval(ctx, root, toolCallID, patchText, summarizeToolCallDetail(toolName, input), verdict.Reason)
 		case "edit", "write":
-			return s.promptPatchApproval(ctx, toolCallID, "", summarizeToolCallDetail(toolName, input), verdict.Reason)
+			return s.promptPatchApproval(ctx, root, toolCallID, "", summarizeToolCallDetail(toolName, input), verdict.Reason)
 		default:
 			return enforcePolicyOnContext(ctx, toolName, verdict, summarizeToolCallDetail(toolName, input))
 		}

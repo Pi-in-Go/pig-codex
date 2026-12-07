@@ -873,59 +873,114 @@ func TestApplyPatchReadOnlyExplicitGrantSafety(t *testing.T) {
 		t.Fatalf("expected outside-workspace patch to be refused even when approved, got %+v", outsideRes)
 	}
 
-	// 7. Session grant ("Yes, and don't ask again for these files") allows subsequent calls without re-prompting.
-	addPatch2 := "*** Begin Patch\n*** Add File: second.txt\n+two\n*** End Patch"
+	// 7. Per-file session grant ("Yes, and don't ask again for these files"):
+	// approve a.txt for session -> subsequent patch to a.txt passes without prompting;
+	// patch to a.txt + b.txt prompts; direct un-gated patch to b.txt is refused;
+	// move from approved a.txt to unapproved c.txt prompts.
+	addA := "*** Begin Patch\n*** Add File: a.txt\n+one\n*** End Patch"
+	updateA := "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** End Patch"
+	patchAB := "*** Begin Patch\n*** Update File: a.txt\n@@\n-two\n+three\n*** Add File: b.txt\n+bee\n*** End Patch"
+	addB := "*** Begin Patch\n*** Add File: b.txt\n+bee\n*** End Patch"
+	moveAC := "*** Begin Patch\n*** Update File: a.txt\n*** Move to: c.txt\n@@\n-two\n+moved\n*** End Patch"
+
 	h.mu.Lock()
 	h.selectQueue = []any{"2. " + ApprovalOptYesDontAskSessionFiles + " (a)"}
 	h.mu.Unlock()
-	sessApproved := h.sendRequest("ev-sess-1", map[string]any{
+	sessApprovedA := h.sendRequest("ev-sess-a", map[string]any{
 		"method":     "event",
 		"event":      sdk.EventToolCall,
 		"handler_id": toolCallHandlerID,
 		"args": map[string]any{
 			"toolName":   "apply_patch",
-			"toolCallId": "tc-sess-1",
-			"input":      map[string]any{"input": addPatch2},
+			"toolCallId": "tc-sess-a",
+			"input":      map[string]any{"input": addA},
 		},
 	})
-	if blocked, _ := unwrapBlock(sessApproved); blocked {
-		t.Fatalf("expected session approval to allow, got %+v", sessApproved)
+	if blocked, _ := unwrapBlock(sessApprovedA); blocked {
+		t.Fatalf("expected session approval on a.txt to allow, got %+v", sessApprovedA)
 	}
-	res2 := h.sendRequest("apply-sess-1", map[string]any{
+	resA1 := h.sendRequest("apply-sess-a1", map[string]any{
 		"method":       "tool_call",
 		"tool":         "apply_patch",
-		"tool_call_id": "tc-sess-1",
-		"args":         map[string]any{"input": addPatch2},
+		"tool_call_id": "tc-sess-a",
+		"args":         map[string]any{"input": addA},
 	})
-	if isErr, _ := res2["is_error"].(bool); isErr {
-		t.Fatalf("expected session-approved apply_patch to succeed, got %+v", res2)
-	}
-	// Subsequent call succeeds without another prompt because session grant is active.
-	addPatch3 := "*** Begin Patch\n*** Add File: third.txt\n+three\n*** End Patch"
-	sessAgain := h.sendRequest("ev-sess-2", map[string]any{
-		"method":     "event",
-		"event":      sdk.EventToolCall,
-		"handler_id": toolCallHandlerID,
-		"args": map[string]any{
-			"toolName":   "apply_patch",
-			"toolCallId": "tc-sess-2",
-			"input":      map[string]any{"input": addPatch3},
-		},
-	})
-	if blocked, _ := unwrapBlock(sessAgain); blocked {
-		t.Fatalf("expected active session patch grant to bypass re-prompt, got %+v", sessAgain)
-	}
-	res3 := h.sendRequest("apply-sess-2", map[string]any{
-		"method":       "tool_call",
-		"tool":         "apply_patch",
-		"tool_call_id": "tc-sess-2",
-		"args":         map[string]any{"input": addPatch3},
-	})
-	if isErr, _ := res3["is_error"].(bool); isErr {
-		t.Fatalf("expected second session-approved apply_patch to succeed, got %+v", res3)
+	if isErr, _ := resA1["is_error"].(bool); isErr {
+		t.Fatalf("expected session-approved a.txt apply_patch to succeed, got %+v", resA1)
 	}
 
-	// 8. /new and EventSessionBeforeSwitch clear session-wide patch approval.
+	// Subsequent patch to a.txt passes WITHOUT prompting (queue a cancel to prove no prompt fires).
+	h.mu.Lock()
+	h.selectQueue = []any{"3. " + ApprovalOptNoTellCodexDifferently + " (esc)"}
+	h.mu.Unlock()
+	sessA2 := h.sendRequest("ev-sess-a2", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName":   "apply_patch",
+			"toolCallId": "tc-sess-a2",
+			"input":      map[string]any{"input": updateA},
+		},
+	})
+	if blocked, _ := unwrapBlock(sessA2); blocked {
+		t.Fatalf("expected second patch to approved a.txt to skip prompt, got %+v", sessA2)
+	}
+	resA2 := h.sendRequest("apply-sess-a2", map[string]any{
+		"method":       "tool_call",
+		"tool":         "apply_patch",
+		"tool_call_id": "tc-sess-a2",
+		"args":         map[string]any{"input": updateA},
+	})
+	if isErr, _ := resA2["is_error"].(bool); isErr {
+		t.Fatalf("expected second patch to approved a.txt to succeed, got %+v", resA2)
+	}
+
+	// Patch touching a.txt AND unapproved b.txt MUST prompt (consumes the queued cancel -> blocked).
+	abRes := h.sendRequest("ev-sess-ab", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName":   "apply_patch",
+			"toolCallId": "tc-sess-ab",
+			"input":      map[string]any{"input": patchAB},
+		},
+	})
+	if blocked, _ := unwrapBlock(abRes); !blocked {
+		t.Fatalf("expected patch touching a.txt + unapproved b.txt to prompt and block on cancel, got %+v", abRes)
+	}
+
+	// Direct un-gated patch to unapproved b.txt under read-only MUST be refused.
+	directB := h.sendRequest("apply-direct-b", map[string]any{
+		"method":       "tool_call",
+		"tool":         "apply_patch",
+		"tool_call_id": "tc-direct-b",
+		"args":         map[string]any{"input": addB},
+	})
+	if isErr, _ := directB["is_error"].(bool); !isErr || !strings.Contains(fmt.Sprint(directB["content"]), "read-only") {
+		t.Fatalf("expected direct un-gated patch to unapproved b.txt to be refused, got %+v", directB)
+	}
+
+	// Move from approved a.txt to unapproved c.txt MUST prompt (blocked on cancel).
+	h.mu.Lock()
+	h.selectQueue = []any{"3. " + ApprovalOptNoTellCodexDifferently + " (esc)"}
+	h.mu.Unlock()
+	moveRes := h.sendRequest("ev-move-ac", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName":   "apply_patch",
+			"toolCallId": "tc-move-ac",
+			"input":      map[string]any{"input": moveAC},
+		},
+	})
+	if blocked, _ := unwrapBlock(moveRes); !blocked {
+		t.Fatalf("expected move from approved a.txt to unapproved c.txt to prompt and block on cancel, got %+v", moveRes)
+	}
+
+	// 8. /new and EventSessionBeforeSwitch clear per-file session patch approvals.
 	h.sendRequest("cmd-new-reset", map[string]any{
 		"method": "command",
 		"tool":   "new",
@@ -935,12 +990,12 @@ func TestApplyPatchReadOnlyExplicitGrantSafety(t *testing.T) {
 		"method":       "tool_call",
 		"tool":         "apply_patch",
 		"tool_call_id": "tc-after-new",
-		"args":         map[string]any{"input": addPatch3},
+		"args":         map[string]any{"input": updateA},
 	})
 	if isErr, _ := afterNew["is_error"].(bool); !isErr || !strings.Contains(fmt.Sprint(afterNew["content"]), "read-only") {
-		t.Fatalf("expected /new to clear session patch approval, got %+v", afterNew)
+		t.Fatalf("expected /new to clear per-file session patch approval, got %+v", afterNew)
 	}
-	// Re-grant session patch approval, then fire EventSessionBeforeSwitch and verify it clears.
+	// Re-grant session patch approval on a.txt, then fire EventSessionBeforeSwitch and verify it clears.
 	h.mu.Lock()
 	h.selectQueue = []any{"2. " + ApprovalOptYesDontAskSessionFiles + " (a)"}
 	h.mu.Unlock()
@@ -951,7 +1006,7 @@ func TestApplyPatchReadOnlyExplicitGrantSafety(t *testing.T) {
 		"args": map[string]any{
 			"toolName":   "apply_patch",
 			"toolCallId": "tc-sess-regrant",
-			"input":      map[string]any{"input": addPatch3},
+			"input":      map[string]any{"input": updateA},
 		},
 	})
 	_ = h.sendRequest("ev-before-switch", map[string]any{
@@ -964,9 +1019,9 @@ func TestApplyPatchReadOnlyExplicitGrantSafety(t *testing.T) {
 		"method":       "tool_call",
 		"tool":         "apply_patch",
 		"tool_call_id": "tc-after-switch",
-		"args":         map[string]any{"input": addPatch3},
+		"args":         map[string]any{"input": updateA},
 	})
 	if isErr, _ := afterSwitch["is_error"].(bool); !isErr || !strings.Contains(fmt.Sprint(afterSwitch["content"]), "read-only") {
-		t.Fatalf("expected EventSessionBeforeSwitch to clear session patch approval, got %+v", afterSwitch)
+		t.Fatalf("expected EventSessionBeforeSwitch to clear per-file session patch approval, got %+v", afterSwitch)
 	}
 }
