@@ -1,7 +1,6 @@
 package pigcodex
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -56,6 +55,7 @@ type approvalStore struct {
 	sessionPerms      map[string]bool
 	turnPerms         map[string]bool
 	allowedPrefixes   [][]string
+	ruleSet           *ExecPolicyRuleSet
 	rulesFilePath     string
 }
 
@@ -66,6 +66,7 @@ func newApprovalStore() *approvalStore {
 		patchGrants:       map[string]int{},
 		sessionPerms:      map[string]bool{},
 		turnPerms:         map[string]bool{},
+		ruleSet:           &ExecPolicyRuleSet{},
 	}
 }
 
@@ -119,36 +120,53 @@ func (a *approvalStore) hasGrantedPermission(key string) bool {
 	return a.sessionPerms[key] || a.turnPerms[key]
 }
 
-// loadRulesFromFile loads Starlark-style `prefix_rule(pattern=[...], decision="allow")`
-// rules from a rules file (matching codex-rs/execpolicy/src/amend.rs format).
+// loadRulesFromFile loads Codex Starlark `.rules` files (prefix_rule with
+// pattern/alternatives, decision allow|prompt|forbidden, match/not_match,
+// justification, canonical_matching) per codex-rs/execpolicy/src/parser.rs:334-396.
+// Any parse error is recorded on ruleSet so evaluation fails closed instead of
+// silently skipping a forbidden/prompt rule.
 func (a *approvalStore) loadRulesFromFile(path string) {
 	if path == "" {
 		return
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-
-	var loaded [][]string
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if prefix, ok := parseAllowPrefixRuleLine(line); ok {
-			loaded = append(loaded, prefix)
-		}
-	}
-	if len(loaded) == 0 {
+	rs, _ := loadExecPolicyFile(path)
+	if rs == nil {
 		return
 	}
 	a.mu.Lock()
-	for _, p := range loaded {
-		if !containsPrefix(a.allowedPrefixes, p) {
-			a.allowedPrefixes = append(a.allowedPrefixes, p)
+	if a.ruleSet == nil {
+		a.ruleSet = &ExecPolicyRuleSet{}
+	}
+	a.ruleSet.Merge(rs)
+	for _, r := range rs.Rules {
+		if r.Decision == ExecRuleAllow {
+			var flat []string
+			ok := true
+			for _, pt := range r.Pattern {
+				if len(pt.Alts) != 1 {
+					ok = false
+					break
+				}
+				flat = append(flat, pt.Alts[0])
+			}
+			if ok && len(flat) > 0 && !containsPrefix(a.allowedPrefixes, flat) {
+				a.allowedPrefixes = append(a.allowedPrefixes, flat)
+			}
 		}
 	}
 	a.mu.Unlock()
+}
+
+// evaluateCommandRules returns the strictest matching execpolicy rule decision
+// for cmd (Forbidden > Prompt > Allow > None).
+func (a *approvalStore) evaluateCommandRules(cmd string) (ExecRuleDecision, string) {
+	if a == nil {
+		return ExecRuleNone, ""
+	}
+	a.mu.RLock()
+	rs := a.ruleSet
+	a.mu.RUnlock()
+	return rs.Evaluate(cmd)
 }
 
 // parseAllowPrefixRuleLine parses `prefix_rule(pattern=["git", "pull"], decision="allow")`.
@@ -303,6 +321,12 @@ func (a *approvalStore) isCommandApproved(key ExecApprovalKey) bool {
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	// A forbidden/prompt rule or a broken rules file (fail-closed) overrides allow cache.
+	if d, _ := a.ruleSet.Evaluate(key.Command); d == ExecRuleForbidden || d == ExecRulePrompt {
+		return false
+	} else if d == ExecRuleAllow {
+		return true
+	}
 	if a.sessionCommands[key.cacheKey()] {
 		return true
 	}

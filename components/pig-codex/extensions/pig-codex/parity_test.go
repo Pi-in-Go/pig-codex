@@ -1264,13 +1264,10 @@ func TestUpstreamSafetyAndPolicyCorpus(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("IsReadOnlyCommand(%q) = %v, want %v", tc.cmd, got, tc.want)
 		}
+		// Upstream exec_policy.rs:913-917 prompts for ALL unmatched commands under untrusted.
 		v := EvaluateShellCommand(ApprovalUntrusted, SandboxWorkspaceWrite, tc.cmd)
-		wantDec := DecisionPrompt
-		if tc.want {
-			wantDec = DecisionAllow
-		}
-		if v.Decision != wantDec {
-			t.Errorf("EvaluateShellCommand(untrusted, workspace-write, %q) = %+v, want %s", tc.cmd, v, wantDec)
+		if v.Decision != DecisionPrompt {
+			t.Errorf("EvaluateShellCommand(untrusted, workspace-write, %q) = %+v, want prompt", tc.cmd, v)
 		}
 	}
 }
@@ -1566,7 +1563,7 @@ func TestShellCommandApprovalMatrixRunsRealCommand(t *testing.T) {
 		// Read-only harmless command (`echo ok`)
 		{"readonly_cmd_never_ro", ApprovalNever, SandboxReadOnly, "echo ok", false, false, false, false, true, false},
 		{"readonly_cmd_on_request_ro", ApprovalOnRequest, SandboxReadOnly, "echo ok", false, false, false, false, true, false},
-		{"readonly_cmd_untrusted_ws", ApprovalUntrusted, SandboxWorkspaceWrite, "echo ok", false, false, false, false, true, false},
+		{"readonly_cmd_untrusted_ws", ApprovalUntrusted, SandboxWorkspaceWrite, "echo ok", false, true, true, false, true, false},
 		// Harmless mutating command (`touch ran.txt`)
 		{"mutating_never_ro_denies", ApprovalNever, SandboxReadOnly, "touch ran.txt", false, false, false, true, false, false},
 		{"mutating_on_request_ro_denies", ApprovalOnRequest, SandboxReadOnly, "touch ran.txt", false, false, false, true, false, false},

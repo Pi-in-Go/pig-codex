@@ -467,6 +467,33 @@ func (s *codexRuntime) execCommandTool(ctx sdk.Context, params map[string]any) (
 	}
 
 	verdict := EvaluateShellCommand(pol, sb, cmdStr)
+	// Enforce loaded .rules (forbidden > prompt > allow) before sandbox/approval
+	// evaluation, mirroring codex-rs/core/src/exec_policy.rs:423-516.
+	if s.approvals != nil {
+		if ruleDec, ruleJust := s.approvals.evaluateCommandRules(cmdStr); ruleDec != ExecRuleNone {
+			switch ruleDec {
+			case ExecRuleForbidden:
+				reason := "blocked by execpolicy forbidden rule"
+				if ruleJust != "" {
+					reason = ruleJust
+				}
+				return sdk.ToolResult{Content: "blocked: " + reason, IsError: true}, nil
+			case ExecRulePrompt:
+				if pol == ApprovalNever {
+					return sdk.ToolResult{Content: "blocked: approval required by policy rule, but approval_policy is never", IsError: true}, nil
+				}
+				reason := "approval required by execpolicy rule"
+				if ruleJust != "" {
+					reason = ruleJust
+				}
+				verdict = PolicyVerdict{Decision: DecisionPrompt, Reason: reason, Mutating: true}
+			case ExecRuleAllow:
+				if verdict.Decision == DecisionPrompt && !verdict.Dangerous {
+					verdict = PolicyVerdict{Decision: DecisionAllow}
+				}
+			}
+		}
+	}
 	execKey := BuildExecApprovalKey(root, cmdStr, params)
 	if sandboxPerms == "require_escalated" {
 		if s.approvals != nil && s.approvals.isCommandApproved(execKey) {
@@ -484,6 +511,11 @@ func (s *codexRuntime) execCommandTool(ctx sdk.Context, params map[string]any) (
 		}
 	} else if verdict.Decision == DecisionDeny {
 		return sdk.ToolResult{Content: "blocked: " + verdict.Reason, IsError: true}, nil
+	} else if verdict.Decision == DecisionPrompt {
+		prefixRule := stringSliceParam(params["prefix_rule"])
+		if blocked, reason := s.promptExecApproval(ctx, execKey, cmdStr, verdict.Reason, prefixRule, params["additional_permissions"] != nil); blocked {
+			return sdk.ToolResult{Content: "blocked: " + reason, IsError: true}, nil
+		}
 	}
 
 	workdir := root

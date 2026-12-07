@@ -312,16 +312,15 @@ func TestPolicyEvaluator(t *testing.T) {
 		t.Fatalf("expected deny for apply_patch in read-only sandbox, got %+v", v)
 	}
 
-	// Untrusted prompts for mutating commands and edits, allows read-only
+	// Upstream exec_policy.rs:913-917: untrusted prompts for EVERY command without an allow rule.
 	v = EvaluateToolCall(ApprovalUntrusted, SandboxWorkspaceWrite, "apply_patch", nil)
 	if v.Decision != DecisionPrompt {
 		t.Fatalf("expected prompt for apply_patch under untrusted, got %+v", v)
 	}
 	v = EvaluateShellCommand(ApprovalUntrusted, SandboxWorkspaceWrite, "ls -la")
-	if v.Decision != DecisionAllow {
-		t.Fatalf("expected allow for ls under untrusted, got %+v", v)
+	if v.Decision != DecisionPrompt {
+		t.Fatalf("expected prompt for ls under untrusted (no allow rule), got %+v", v)
 	}
-
 	// On-request prompts on dangerous commands
 	v = EvaluateShellCommand(ApprovalOnRequest, SandboxWorkspaceWrite, "rm -rf build")
 	if v.Decision != DecisionPrompt || !v.Dangerous {

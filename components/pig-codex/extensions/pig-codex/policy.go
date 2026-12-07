@@ -599,9 +599,105 @@ func isDangerousScriptWithDepth(cmd string, depth int) (bool, string) {
 	if ok, reason := checkShellHereDoc(trimmed, depth); ok {
 		return true, reason
 	}
+	if ok, reason := isDangerousWindowsCommand(trimmed); ok {
+		return true, reason
+	}
 	for _, seg := range segments {
 		if ok, reason := classifyDangerousArgv(seg, depth); ok {
 			return true, reason
+		}
+	}
+	return false, ""
+}
+
+// isDangerousWindowsCommand ports codex-rs/shell-command/src/command_safety/windows_dangerous_commands.rs:7-254:
+// PowerShell/CMD URL launches (Start-Process/Invoke-Item/start/explorer/mshta/rundll32 url.dll/browsers),
+// ShellExecute/Shell.Application, PowerShell force-delete cmdlets (Remove-Item/ri/rm/del/erase/rd/rmdir -Force),
+// and CMD force-delete (del /f, erase /f, rd /s /q, rmdir /s /q).
+func isDangerousWindowsCommand(cmd string) (bool, string) {
+	lower := strings.ToLower(strings.TrimSpace(cmd))
+	if lower == "" {
+		return false, ""
+	}
+	hasURL := strings.Contains(lower, "http://") || strings.Contains(lower, "https://") ||
+		strings.Contains(lower, "file://") || strings.Contains(lower, "ms-settings:")
+
+	// Split on CMD/PowerShell separators.
+	parts := strings.FieldsFunc(lower, func(r rune) bool {
+		return r == ';' || r == '&' || r == '|' || r == '\n' || r == '\r'
+	})
+	for _, seg := range parts {
+		toks := strings.Fields(seg)
+		if len(toks) == 0 {
+			continue
+		}
+		// Unwrap powershell / pwsh / cmd /c prefixes.
+		idx := 0
+		for idx < len(toks) {
+			base := strings.TrimSuffix(execBaseName(strings.Trim(toks[idx], `"'`)), ".exe")
+			if base == "powershell" || base == "pwsh" || base == "cmd" {
+				idx++
+				for idx < len(toks) {
+					a := strings.Trim(toks[idx], `"'`)
+					if strings.HasPrefix(a, "-") || strings.HasPrefix(a, "/") {
+						idx++
+						if a == "-command" || a == "-c" || a == "-encodedcommand" || a == "-e" || a == "-ec" || a == "/c" || a == "/r" || a == "/k" {
+							break
+						}
+						continue
+					}
+					break
+				}
+				continue
+			}
+			break
+		}
+		if idx >= len(toks) {
+			continue
+		}
+		head := strings.TrimSuffix(execBaseName(strings.Trim(toks[idx], `"'`)), ".exe")
+		rest := toks[idx+1:]
+		segHasURL := hasURL && (strings.Contains(seg, "http://") || strings.Contains(seg, "https://") || strings.Contains(seg, "file://") || strings.Contains(seg, "ms-settings:"))
+
+		if segHasURL {
+			switch head {
+			case "start-process", "start", "saps", "invoke-item", "ii", "explorer", "mshta",
+				"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "iexplore":
+				return true, fmt.Sprintf("dangerous Windows URL launch via %s detected", head)
+			case "rundll32":
+				if strings.Contains(seg, "url.dll,fileprotocolhandler") {
+					return true, "dangerous Windows rundll32 url.dll URL launch detected"
+				}
+			}
+			if strings.Contains(seg, "shellexecute") || strings.Contains(seg, "shell.application") {
+				return true, "dangerous Windows ShellExecute URL launch detected"
+			}
+		}
+
+		// PowerShell force-delete cmdlets (windows_dangerous_commands.rs:291-356).
+		switch head {
+		case "remove-item", "ri", "rm", "del", "erase", "rd", "rmdir":
+			hasForce := false
+			hasRecurse := false
+			hasQuiet := false
+			for _, r := range rest {
+				a := strings.Trim(r, `"'`)
+				if a == "-force" || a == "-fo" || a == "/f" {
+					hasForce = true
+				}
+				if a == "-recurse" || a == "/s" {
+					hasRecurse = true
+				}
+				if a == "/q" {
+					hasQuiet = true
+				}
+			}
+			if hasForce {
+				return true, fmt.Sprintf("dangerous Windows force-delete via %s detected", head)
+			}
+			if (head == "rd" || head == "rmdir") && hasRecurse && hasQuiet {
+				return true, fmt.Sprintf("dangerous Windows recursive delete via %s /s /q detected", head)
+			}
 		}
 	}
 	return false, ""
@@ -828,13 +924,13 @@ func EvaluateShellCommand(policy ApprovalPolicy, sandbox SandboxMode, cmd string
 			Mutating: true,
 		}
 	case ApprovalUntrusted:
-		if readOnly {
-			return PolicyVerdict{Decision: DecisionAllow, Mutating: false}
-		}
+		// Upstream codex-rs/core/src/exec_policy.rs:913-917 prompts for EVERY
+		// command under AskForApproval::UnlessTrusted unless explicitly allowed
+		// by an execpolicy rule (no hardcoded read-only bypass under untrusted).
 		return PolicyVerdict{
 			Decision: DecisionPrompt,
-			Reason:   "untrusted approval policy requires confirmation for non-read-only commands",
-			Mutating: true,
+			Reason:   "untrusted approval policy requires confirmation for commands without an allow rule",
+			Mutating: mutating,
 		}
 	default:
 		return PolicyVerdict{Decision: DecisionAllow, Mutating: mutating}
