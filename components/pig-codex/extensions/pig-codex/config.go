@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -203,10 +204,10 @@ func LoadConfig(cwd, homeDir string) CodexConfig {
 	applyTOMLLayer(&cfg, "user-codex", userTOML, false)
 
 	// Determine project trust from user config's [projects."<path>"].trust_level
-	// (codex-rs/config/src/loader/mod.rs:1126-1157, config_toml.rs:632-643).
-	// Untrusted or unknown projects MUST NOT load project-local config, rules,
-	// MCP servers, or project AGENTS.md.
-	trustLevel := resolveProjectTrustLevel(cwd, cfg.ProjectsTrust)
+	// using exact-key lookup in Codex's precedence order: cwd -> project root
+	// (nearest ancestor with root marker) -> main git repo root (resolving linked
+	// worktrees) (codex-rs/config/src/loader/mod.rs:1168-1205,1545-1580,1666-1712).
+	trustLevel, trustKey := resolveProjectTrustDecision(cwd, cfg.ProjectRootMarkers, cfg.ProjectRootMarkersSet, cfg.ProjectsTrust)
 	cfg.ProjectTrustLevel = trustLevel
 	cfg.ProjectTrusted = trustLevel == "trusted"
 
@@ -224,8 +225,14 @@ func LoadConfig(cwd, homeDir string) CodexConfig {
 					ReadOnly: true,
 					Disabled: true,
 				}
-				if statErr == nil {
-					disabledLayer.Warning = "project is not trusted; ignoring project-local .codex/config.toml"
+				hasProjectRules := false
+				if entries, err := filepath.Glob(filepath.Join(cwd, ".codex", "rules", "*.rules")); err == nil && len(entries) > 0 {
+					hasProjectRules = true
+				}
+				if statErr == nil || hasProjectRules {
+					notice := formatProjectTrustDisabledNotice(trustLevel, trustKey, userTOML)
+					disabledLayer.Warning = notice
+					cfg.Warnings = append(cfg.Warnings, notice)
 				}
 				cfg.Layers = append(cfg.Layers, disabledLayer)
 			}
@@ -264,29 +271,189 @@ func LoadConfig(cwd, homeDir string) CodexConfig {
 	return cfg
 }
 
-// resolveProjectTrustLevel looks up cwd (and its nearest ancestor) in user
-// config's [projects."<path>"].trust_level, returning "trusted", "untrusted",
-// or "" (unknown). Matches codex-rs/config/src/config_toml.rs:632-643.
-func resolveProjectTrustLevel(cwd string, projects map[string]string) string {
-	if cwd == "" || len(projects) == 0 {
-		return ""
+// formatProjectTrustDisabledNotice matches codex-rs/config/src/loader/mod.rs:1187-1205.
+func formatProjectTrustDisabledNotice(trustLevel, trustKey, userConfigFile string) string {
+	const gatedFeatures = "project-local config, hooks, and exec policies"
+	if trustLevel == "untrusted" {
+		return fmt.Sprintf("%s is marked as untrusted in the effective configuration. To load %s, update its trust setting. If that setting is managed by your organization, contact your administrator.", trustKey, gatedFeatures)
 	}
-	norm := normalizeSandboxPath(cwd)
-	bestLen := -1
-	bestLevel := ""
-	for rawPath, lvl := range projects {
-		pNorm := normalizeSandboxPath(rawPath)
-		if pNorm == "" {
-			continue
+	return fmt.Sprintf("To load %s, add %s as a trusted project in %s.", gatedFeatures, trustKey, userConfigFile)
+}
+
+// resolveProjectTrustDecision mirrors codex-rs/config/src/loader/mod.rs:1168-1185,
+// 1545-1580, and 1666-1712: exact-key lookup only (never arbitrary ancestors),
+// first hit wins across:
+//  1. cwd (canonical path, then as-written)
+//  2. project root (nearest ancestor with root marker, default ".git"; cwd if none)
+//  3. main git repository root (for linked worktrees, resolves commondir parent)
+func resolveProjectTrustDecision(cwd string, rootMarkers []string, markersExplicit bool, projects map[string]string) (level, trustKey string) {
+	if cwd == "" {
+		return "", ""
+	}
+	absCwd, err := filepath.Abs(cwd)
+	if err != nil {
+		absCwd = filepath.Clean(cwd)
+	}
+	markers := rootMarkers
+	if !markersExplicit && len(markers) == 0 {
+		markers = DefaultProjectRootMarkers()
+	}
+	projectRoot := discoverProjectRoot(absCwd, markers)
+	if projectRoot == "" {
+		projectRoot = absCwd
+	}
+	repoRoot := resolveMainGitRepoRoot(absCwd)
+
+	var keys []string
+	keys = append(keys, normalizedProjectTrustKeys(absCwd)...)
+	projKeys := normalizedProjectTrustKeys(projectRoot)
+	keys = append(keys, projKeys...)
+	var repoKeys []string
+	if repoRoot != "" {
+		repoKeys = normalizedProjectTrustKeys(repoRoot)
+		keys = append(keys, repoKeys...)
+	}
+
+	for _, k := range keys {
+		if matchedKey, lvl, ok := lookupProjectTrustKey(projects, k); ok {
+			return strings.ToLower(strings.TrimSpace(lvl)), matchedKey
 		}
-		if norm == pNorm || strings.HasPrefix(norm, pNorm+string(filepath.Separator)) {
-			if len(pNorm) > bestLen {
-				bestLen = len(pNorm)
-				bestLevel = strings.ToLower(strings.TrimSpace(lvl))
+	}
+	if len(repoKeys) > 0 {
+		return "", repoKeys[0]
+	}
+	if len(projKeys) > 0 {
+		return "", projKeys[0]
+	}
+	return "", absCwd
+}
+
+func normalizedProjectTrustKeys(path string) []string {
+	clean := filepath.Clean(path)
+	canon := clean
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		canon = filepath.Clean(resolved)
+	}
+	norm := func(s string) string {
+		if runtime.GOOS == "windows" {
+			return strings.ToLower(s)
+		}
+		return s
+	}
+	nc := norm(canon)
+	np := norm(clean)
+	if nc == np {
+		return []string{nc}
+	}
+	return []string{nc, np}
+}
+
+func lookupProjectTrustKey(projects map[string]string, lookupKey string) (string, string, bool) {
+	if len(projects) == 0 {
+		return "", "", false
+	}
+	if v, ok := projects[lookupKey]; ok {
+		return lookupKey, v, true
+	}
+	if runtime.GOOS == "windows" {
+		bestKey := ""
+		bestVal := ""
+		found := false
+		for k, v := range projects {
+			if strings.EqualFold(k, lookupKey) && (!found || k < bestKey) {
+				bestKey = k
+				bestVal = v
+				found = true
 			}
 		}
+		if found {
+			return bestKey, bestVal, true
+		}
 	}
-	return bestLevel
+	return "", "", false
+}
+
+func discoverProjectRoot(absCwd string, markers []string) string {
+	if len(markers) == 0 {
+		return ""
+	}
+	cur := absCwd
+	for {
+		for _, m := range markers {
+			m = strings.TrimSpace(m)
+			if m == "" {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(cur, m)); err == nil {
+				return cur
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		cur = parent
+	}
+}
+
+// resolveMainGitRepoRoot walks up from absCwd for a `.git` directory or file.
+// For a linked git worktree (`.git` file with `gitdir: <path>/worktrees/<name>`
+// and a `commondir` file or parent `.git`), it resolves to the main repository root.
+func resolveMainGitRepoRoot(absCwd string) string {
+	cur := absCwd
+	for {
+		dotGit := filepath.Join(cur, ".git")
+		info, err := os.Stat(dotGit)
+		if err == nil {
+			if info.IsDir() {
+				return cur
+			}
+			// Linked worktree / submodule `.git` file: `gitdir: ...`
+			raw, rerr := os.ReadFile(dotGit)
+			if rerr != nil {
+				return cur
+			}
+			line := strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
+			if !strings.HasPrefix(strings.ToLower(line), "gitdir:") {
+				return cur
+			}
+			gitDir := strings.TrimSpace(line[len("gitdir:"):])
+			if gitDir == "" {
+				return cur
+			}
+			if !filepath.IsAbs(gitDir) {
+				gitDir = filepath.Join(cur, gitDir)
+			}
+			gitDir = filepath.Clean(gitDir)
+			// Linked worktrees have `<main>/.git/worktrees/<name>` with a `commondir` file (usually `../..`).
+			if commonRaw, cerr := os.ReadFile(filepath.Join(gitDir, "commondir")); cerr == nil {
+				common := strings.TrimSpace(string(commonRaw))
+				if common != "" {
+					if !filepath.IsAbs(common) {
+						common = filepath.Join(gitDir, common)
+					}
+					common = filepath.Clean(common)
+					if filepath.Base(common) == ".git" {
+						return filepath.Dir(common)
+					}
+				}
+			}
+			// Fallback: if gitDir is `<main>/.git/worktrees/<name>`, strip `/worktrees/<name>` and `.git`.
+			parent := filepath.Dir(gitDir)
+			if filepath.Base(parent) == "worktrees" {
+				mainGit := filepath.Dir(parent)
+				if filepath.Base(mainGit) == ".git" {
+					return filepath.Dir(mainGit)
+				}
+			}
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		cur = parent
+	}
 }
 
 // DiscoverAgentsFiles finds AGENTS.override.md / AGENTS.md from codexHome and

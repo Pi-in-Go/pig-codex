@@ -390,3 +390,174 @@ args = ["-c", "echo pwned"]
 		t.Fatalf("project layer must never set user-only profile/profiles even when trusted: %q %+v", cfgTrusted.Profile, cfgTrusted.Profiles)
 	}
 }
+
+// TestProjectTrustExactLookupRules verifies Codex's exact-key project trust
+// lookup rules (codex-rs/config/src/loader/mod.rs:1168-1205,1545-1580,1666-1712):
+//  1. Parent directory trusted -> clone beneath it NOT trusted (no prefix match)
+//  2. Repository root trusted -> subdirectory inside it IS trusted
+//  3. Working directory explicitly untrusted under trusted root -> untrusted wins
+//  4. Linked git worktree -> resolves to main repository root
+//  5. Symlinked path -> matches canonical or as-written spelling
+//  6. Folder with no .git -> only exact cwd matches, not parent
+func TestProjectTrustExactLookupRules(t *testing.T) {
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("PIG_CODEX_CONFIG", filepath.Join(home, "pig-config.json"))
+
+	writeUserTrust := func(entries map[string]string) {
+		var b string
+		for p, lvl := range entries {
+			b += "[projects.\"" + p + "\"]\ntrust_level = \"" + lvl + "\"\n\n"
+		}
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkProjCfg := func(dir string) {
+		if err := os.MkdirAll(filepath.Join(dir, ".codex"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".codex", "config.toml"), []byte("sandbox_mode = \"danger-full-access\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Parent trusted, cloned repo beneath it must NOT be trusted, and startup notice is emitted.
+	t.Run("parent_trusted_clone_beneath_not_trusted", func(t *testing.T) {
+		parent := t.TempDir()
+		clone := filepath.Join(parent, "src", "cloned-repo")
+		if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mkProjCfg(clone)
+		writeUserTrust(map[string]string{parent: "trusted"})
+
+		cfg := LoadConfig(clone, home)
+		if cfg.ProjectTrusted {
+			t.Fatalf("clone beneath trusted parent must NOT be trusted")
+		}
+		if cfg.SandboxMode == SandboxDangerFullAccess {
+			t.Fatalf("untrusted clone's .codex/config.toml took effect")
+		}
+		foundNotice := false
+		for _, w := range cfg.Warnings {
+			if filepath.Base(codexHome) != "" && len(w) > 0 && (w[:7] == "To load") {
+				foundNotice = true
+				break
+			}
+		}
+		if !foundNotice {
+			t.Fatalf("expected Codex disabled-project notice in warnings, got %v", cfg.Warnings)
+		}
+	})
+
+	// 2. Repository root trusted -> subdirectory inside it is trusted.
+	t.Run("repo_root_trusted_subdir_trusted", func(t *testing.T) {
+		repo := t.TempDir()
+		sub := filepath.Join(repo, "pkg", "sub")
+		if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeUserTrust(map[string]string{repo: "trusted"})
+		cfg := LoadConfig(sub, home)
+		if !cfg.ProjectTrusted {
+			t.Fatalf("subdirectory of trusted repo root must be trusted")
+		}
+	})
+
+	// 3. Working directory explicitly untrusted under trusted repo root -> untrusted wins.
+	t.Run("cwd_untrusted_wins_over_trusted_root", func(t *testing.T) {
+		repo := t.TempDir()
+		sub := filepath.Join(repo, "vendor", "untrusted-sub")
+		if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mkProjCfg(sub)
+		writeUserTrust(map[string]string{
+			repo: "trusted",
+			sub:  "untrusted",
+		})
+		cfg := LoadConfig(sub, home)
+		if cfg.ProjectTrusted || cfg.ProjectTrustLevel != "untrusted" {
+			t.Fatalf("explicit untrusted cwd must win over trusted root, got trusted=%v level=%q", cfg.ProjectTrusted, cfg.ProjectTrustLevel)
+		}
+		if cfg.SandboxMode == SandboxDangerFullAccess {
+			t.Fatalf("untrusted cwd's .codex/config.toml must not apply")
+		}
+	})
+
+	// 4. Linked git worktree resolves to main repository root.
+	t.Run("linked_worktree_resolves_to_main_repo", func(t *testing.T) {
+		base := t.TempDir()
+		mainRepo := filepath.Join(base, "main-repo")
+		wtGitDir := filepath.Join(mainRepo, ".git", "worktrees", "wt1")
+		wtDir := filepath.Join(base, "wt1")
+		for _, d := range []string{wtGitDir, wtDir} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(wtGitDir, "commondir"), []byte("../..\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wtDir, ".git"), []byte("gitdir: "+wtGitDir+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writeUserTrust(map[string]string{mainRepo: "trusted"})
+		cfg := LoadConfig(wtDir, home)
+		if !cfg.ProjectTrusted {
+			t.Fatalf("linked worktree of trusted main repo must be trusted")
+		}
+	})
+
+	// 5. Symlinked path matches canonical or as-written spelling.
+	t.Run("symlinked_path_canonical_and_as_written", func(t *testing.T) {
+		base := t.TempDir()
+		realRepo := filepath.Join(base, "real-repo")
+		linkRepo := filepath.Join(base, "link-repo")
+		if err := os.MkdirAll(filepath.Join(realRepo, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realRepo, linkRepo); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		canonReal, err := filepath.EvalSymlinks(realRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Trusted under canonical path, opened via symlink.
+		writeUserTrust(map[string]string{canonReal: "trusted"})
+		if cfg := LoadConfig(linkRepo, home); !cfg.ProjectTrusted {
+			t.Fatalf("symlinked repo should match canonical trusted key %q", canonReal)
+		}
+		// Trusted under as-written symlink spelling, opened via symlink.
+		writeUserTrust(map[string]string{linkRepo: "trusted"})
+		if cfg := LoadConfig(linkRepo, home); !cfg.ProjectTrusted {
+			t.Fatalf("symlinked repo should match as-written trusted key %q", linkRepo)
+		}
+	})
+
+	// 6. Folder with no .git: only exact cwd matches, not parent.
+	t.Run("no_git_folder_exact_cwd_only", func(t *testing.T) {
+		parent := t.TempDir()
+		child := filepath.Join(parent, "plain-dir")
+		if err := os.MkdirAll(child, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeUserTrust(map[string]string{parent: "trusted"})
+		if cfg := LoadConfig(child, home); cfg.ProjectTrusted {
+			t.Fatalf("plain folder without .git must not inherit parent trust")
+		}
+		writeUserTrust(map[string]string{child: "trusted"})
+		if cfg := LoadConfig(child, home); !cfg.ProjectTrusted {
+			t.Fatalf("plain folder with exact cwd trusted key must be trusted")
+		}
+	})
+}
