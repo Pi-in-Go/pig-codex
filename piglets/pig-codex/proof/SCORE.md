@@ -1,4 +1,4 @@
-# Pig-Codex Parity Scoreboard (Pass 18)
+# Pig-Codex Parity Scoreboard (Pass 19)
 
 - **Pass 5 (47 static/picker/slash scenarios)**: 15/47 identical (442 diff lines)
 - **Pass 7 (+12 live-turn & approval scenarios)**: 17/61 identical (497 diff lines)
@@ -11,7 +11,8 @@
 - **Pass 15 (Round 15 picker + MCP + stub re-records)**: 31/61 identical (384 diff lines)
 - **Pass 16 (Round 16 dock-source + stub re-records)**: 31/61 identical (370 diff lines across 61 scenarios)
 - **Pass 17 (Round 17 patch safety, modals, +10 inventory scenarios)**: 32/61 original (308 diff), 32/71 total (544 diff)
-- **Pass 18 (Round 18 offline plugin record, shell matrix, Command Center)**: **33/61 identical (296 diff lines) on original 61; 33/71 identical (504 diff lines across 71 scenarios)**
+- **Pass 18 (Round 18 offline plugin record, shell matrix, Command Center)**: 33/61 original (296 diff), 33/71 total (504 diff)
+- **Pass 19 (Round 19 real apply_patch catalog, dangerous-cmd & Windows tests, honest notices)**: **35/61 identical (282 diff lines) on original 61; 35/71 identical (445 diff lines across 71 scenarios)**
 
 Normalization strips ANSI escapes, rule borders, braille welcome art, version/model/tmp-path strings, and measured elapsed durations (`[DUR]`) in `Worked for` lines; elapsed times are measured live, never frozen.
 
@@ -70,21 +71,21 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass7` | `exec_approval_moved` | 0 | identical |
 | `pass7` | `exec_approval_open` | 0 | identical |
 | `pass7` | `full_turn_122x40` | 0 | identical |
-| `pass7` | `patch_approval_answered` | 2 | diff |
-| `pass7` | `patch_approval_moved` | 11 | diff |
-| `pass7` | `patch_approval_open` | 11 | diff |
+| `pass7` | `patch_approval_answered` | 0 | identical |
+| `pass7` | `patch_approval_moved` | 6 | diff |
+| `pass7` | `patch_approval_open` | 6 | diff |
 | `pass7` | `turn_failing_cmd` | 0 | identical |
-| `pass7` | `turn_multi_patch` | 2 | diff |
+| `pass7` | `turn_multi_patch` | 0 | identical |
 | `pass7` | `turn_two_turns` | 4 | diff |
 | `pass7-80x24` | `full_turn_80x24` | 2 | diff |
 | `pass7-100x30` | `full_turn_100x30` | 3 | diff |
-| `pass17` | `cmd_config` | 21 | diff |
-| `pass17` | `cmd_experimental` | 22 | diff |
+| `pass17` | `cmd_config` | 12 | diff |
+| `pass17` | `cmd_experimental` | 13 | diff |
 | `pass17` | `cmd_feedback` | 18 | diff |
-| `pass17` | `cmd_hooks` | 24 | diff |
-| `pass17` | `cmd_keymap` | 44 | diff |
+| `pass17` | `cmd_hooks` | 15 | diff |
+| `pass17` | `cmd_keymap` | 35 | diff |
 | `pass17` | `cmd_memories` | 17 | diff |
-| `pass17` | `cmd_title` | 25 | diff |
+| `pass17` | `cmd_title` | 16 | diff |
 | `pass17` | `key_agents_left` | 26 | diff |
 | `pass17` | `key_plan_shift_tab` | 4 | diff |
 | `pass17` | `key_warnings_f2` | 7 | diff |

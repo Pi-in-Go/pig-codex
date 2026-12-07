@@ -505,6 +505,25 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		return s.cmdClear(ctx)
 	})
 
+	// Codex slash commands whose underlying subsystems are not implemented in pig-codex:
+	// register them so typing them prints an honest notice instead of sending raw text to the model.
+	for _, unsupported := range []struct {
+		name string
+		desc string
+		msg  string
+	}{
+		{"keymap", "remap TUI shortcuts", "pig-codex does not provide /keymap (configurable TUI keymaps are not supported)."},
+		{"title", "configure which items appear in the terminal title", "pig-codex does not provide /title (terminal title customization is not supported)."},
+		{"hooks", "view and manage lifecycle hooks", "pig-codex does not provide /hooks (lifecycle hooks are not supported)."},
+		{"experimental", "toggle experimental features", "pig-codex does not provide /experimental (experimental feature flags are not supported)."},
+		{"config", "configure Codex preferences", "pig-codex does not provide /config (use /debug-config, /permissions, /statusline, /theme, or /effort)."},
+	} {
+		u := unsupported
+		ext.Command(u.name, u.desc, func(ctx sdk.Context, _ string) error {
+			return sendCommandOutput(ctx, u.msg)
+		})
+	}
+
 	// PiG-Codex compatibility commands retained for existing workflows/tests.
 	ext.RegisterCommand("approvals", sdk.CommandOptions{
 		Description: "Get or set PiG-Codex approval policy (untrusted|on-failure|on-request|never)",

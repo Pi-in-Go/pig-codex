@@ -1672,3 +1672,75 @@ func TestShellCommandApprovalMatrixRunsRealCommand(t *testing.T) {
 		})
 	}
 }
+
+// TestDangerousCommandParityWithUpstream ports the applicable cases from
+// codex-rs/shell-command/src/command_safety/is_dangerous_command.rs:216-315.
+func TestDangerousCommandParityWithUpstream(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		want bool
+	}{
+		// Upstream dangerous cases (must all be true; never weaker than Codex)
+		{"rm -rf /", true},
+		{"rm -f /", true},
+		{"/bin/rm -fr /tmp/example", true},
+		{"rm -r -f /tmp/example", true},
+		{"rm --force /tmp/example", true},
+		{"rm /tmp/example -f", true},
+		{"sudo rm -rf /tmp/example", true},
+		{"env TARGET=/tmp/example rm -rf /tmp/example", true},
+		{"env env env env env env env env rm -rf /tmp/example", true},
+		{"env env env env env env env env env rm -rf /tmp/example", true},
+		{"printf x | rm -rf /tmp/example", true},
+		{"if test -d /tmp/example; then rm --force /tmp/example; fi", true},
+		{`rm -rf "$TARGET" >/dev/null`, true},
+		{`for target in /tmp/a /tmp/b; do rm -r -f "$target"; done`, true},
+		{`echo "$(rm -rf /tmp/example)"`, true},
+		{"bash -c 'rm -rf /tmp/example'", true},
+		{"trap 'rm -rf /tmp/example' EXIT", true},
+		// Upstream safe cases
+		{"rm -r /tmp/example", false},
+		{"rm -- -f", false},
+		{"echo 'rm -rf /tmp/example'", false},
+		{"cmd=rm; $cmd -rf /tmp/example", false},
+		{"env TARGET=/tmp/example rm -r /tmp/example", false},
+		{"trap 'echo rm -rf /tmp/example' EXIT", false},
+	}
+	for _, tc := range cases {
+		got, _ := IsDangerousCommand(tc.cmd)
+		if got != tc.want {
+			t.Errorf("IsDangerousCommand(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+	}
+}
+
+// TestNoOSSandboxWindowsOrdinaryMutatingCommand pins the behavior when no OS
+// sandbox backend is available (Windows / Linux without bwrap), matching
+// codex-rs/core/src/exec_policy.rs:886-905.
+func TestNoOSSandboxWindowsOrdinaryMutatingCommand(t *testing.T) {
+	none := OSSandboxNone
+	prev := osSandboxOverride
+	osSandboxOverride = &none
+	t.Cleanup(func() { osSandboxOverride = prev })
+
+	cases := []struct {
+		policy  ApprovalPolicy
+		sandbox SandboxMode
+		want    PolicyDecision
+	}{
+		{ApprovalNever, SandboxWorkspaceWrite, DecisionDeny},
+		{ApprovalOnRequest, SandboxWorkspaceWrite, DecisionPrompt},
+		{ApprovalOnFailure, SandboxWorkspaceWrite, DecisionPrompt},
+		{ApprovalUntrusted, SandboxWorkspaceWrite, DecisionPrompt},
+		{ApprovalNever, SandboxReadOnly, DecisionDeny},
+		{ApprovalOnRequest, SandboxReadOnly, DecisionDeny},
+		{ApprovalNever, SandboxDangerFullAccess, DecisionAllow},
+		{ApprovalOnRequest, SandboxDangerFullAccess, DecisionAllow},
+	}
+	for _, tc := range cases {
+		v := EvaluateShellCommand(tc.policy, tc.sandbox, "touch hello.txt")
+		if v.Decision != tc.want {
+			t.Errorf("no-OS-sandbox EvaluateShellCommand(%s, %s, touch) = %s, want %s", tc.policy, tc.sandbox, v.Decision, tc.want)
+		}
+	}
+}
