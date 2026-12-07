@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -281,58 +282,236 @@ func (s *BwrapCommandSpec) CloseExtraFiles() {
 	s.ExtraFiles = nil
 }
 
-var (
-	syntheticMountMu     sync.Mutex
-	syntheticMountActive = map[string]int{}
+const (
+	syntheticMountMarkerSynthetic = "synthetic\n"
+	syntheticMountMarkerExisting  = "existing\n"
 )
 
-// RegisterSyntheticMountTargets increments in-process reference counts for each
-// synthetic target so concurrent bwrap executions wait until the last owner
-// exits before removing host mountpoints (mirroring linux_run_main.rs:912-1064).
-func RegisterSyntheticMountTargets(targets []SyntheticMountTarget) []SyntheticMountTarget {
-	if len(targets) == 0 {
-		return nil
-	}
-	syntheticMountMu.Lock()
-	defer syntheticMountMu.Unlock()
-	registered := make([]SyntheticMountTarget, len(targets))
-	for i, t := range targets {
-		// If another active bwrap already owns this synthetic path, treat an
-		// observed pre-existing empty target as synthetic so the last owner
-		// cleans it up (linux_run_main.rs:929-944).
-		if t.preExisting != nil && syntheticMountActive[t.Path] > 0 {
-			t.preExisting = nil
-		}
-		syntheticMountActive[t.Path]++
-		registered[i] = t
-	}
-	return registered
+// SyntheticMountTargetRegistration mirrors
+// codex-rs/linux-sandbox/src/linux_run_main.rs:53-57.
+type SyntheticMountTargetRegistration struct {
+	Target     SyntheticMountTarget
+	MarkerFile string
+	MarkerDir  string
 }
 
-// CleanupSyntheticMountTargets decrements reference counts and removes any
-// host-side empty file or empty directory mountpoint that bwrap created,
-// preserving real pre-existing paths and non-empty files/directories
-// (matching codex-rs/linux-sandbox/src/linux_run_main.rs:1035-1098).
-func CleanupSyntheticMountTargets(targets []SyntheticMountTarget) {
-	if len(targets) == 0 {
-		return
+var (
+	syntheticMountMu      sync.Mutex
+	syntheticMountActive  = map[string]int{}
+	syntheticMountRegOnce sync.Once
+	syntheticMountRegRoot string
+)
+
+// syntheticMountRegistryRoot mirrors
+// codex-rs/linux-sandbox/src/linux_run_main.rs:1152-1178.
+func syntheticMountRegistryRoot() string {
+	syntheticMountRegOnce.Do(func() {
+		tmpDir := os.TempDir()
+		if resolved, err := filepath.EvalSymlinks(tmpDir); err == nil {
+			tmpDir = resolved
+		} else if abs, err := filepath.Abs(tmpDir); err == nil {
+			tmpDir = abs
+		}
+		syntheticMountRegRoot = filepath.Join(tmpDir, fmt.Sprintf("codex-bwrap-synthetic-mount-targets-%d", os.Geteuid()))
+	})
+	return syntheticMountRegRoot
+}
+
+// checkSyntheticMountRegistryRoot refuses a registry root that is a symlink: it
+// could redirect the bookkeeping into a writable root that does not overlap
+// TMPDIR and so escapes the read-only mount (linux_run_main.rs:1168-1174).
+// Upstream aborts its per-command helper; here the command is refused, since
+// the name is predictable and in a shared temporary directory another user can
+// create it, which must not take the whole agent down.
+func checkSyntheticMountRegistryRoot() error {
+	root := syntheticMountRegistryRoot()
+	if info, err := os.Lstat(root); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("synthetic mount registry must not be a symlink: %s", root)
 	}
+	return nil
+}
+
+// hashSyntheticMountPath mirrors linux_run_main.rs:1180-1187 (FNV-1a 64-bit).
+func hashSyntheticMountPath(path string) uint64 {
+	var h uint64 = 0xcbf29ce484222325
+	for i := range len(path) {
+		h ^= uint64(path[i])
+		h *= 0x100000001b3
+	}
+	return h
+}
+
+func syntheticMountMarkerDir(path string) string {
+	return filepath.Join(syntheticMountRegistryRoot(), fmt.Sprintf("%016x", hashSyntheticMountPath(path)))
+}
+
+func syntheticMountMarkerContents(t SyntheticMountTarget) string {
+	if t.preExisting != nil {
+		return syntheticMountMarkerExisting
+	}
+	return syntheticMountMarkerSynthetic
+}
+
+// withSyntheticMountRegistryLock runs fn holding the in-process mutex and an
+// exclusive flock on the registry lock file (linux_run_main.rs:1109-1146). When
+// the registry cannot be locked it returns an error without running fn, as
+// upstream aborts there: without the lock two processes can each conclude that
+// they are the last owner of a mount point.
+func withSyntheticMountRegistryLock(fn func() error) error {
 	syntheticMountMu.Lock()
 	defer syntheticMountMu.Unlock()
-	for i := len(targets) - 1; i >= 0; i-- {
-		p := targets[i].Path
-		if n := syntheticMountActive[p]; n > 1 {
-			syntheticMountActive[p] = n - 1
-		} else {
-			delete(syntheticMountActive, p)
-		}
+	if err := checkSyntheticMountRegistryRoot(); err != nil {
+		return err
 	}
-	for i := len(targets) - 1; i >= 0; i-- {
-		t := targets[i]
-		if syntheticMountActive[t.Path] > 0 {
+	regRoot := syntheticMountRegistryRoot()
+	if err := os.MkdirAll(regRoot, 0o700); err != nil {
+		return fmt.Errorf("create synthetic mount registry %s: %w", regRoot, err)
+	}
+	lockFile, err := os.OpenFile(filepath.Join(regRoot, "lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return fmt.Errorf("open synthetic mount registry lock: %w", err)
+	}
+	defer lockFile.Close()
+	if err := flockFile(lockFile); err != nil {
+		return fmt.Errorf("lock synthetic mount registry: %w", err)
+	}
+	defer func() { _ = funlockFile(lockFile) }()
+	return fn()
+}
+
+func syntheticMountMarkerDirHasActiveProcessMatching(markerDir string, match func(markerPath string) bool) bool {
+	entries, err := os.ReadDir(markerDir)
+	if err != nil {
+		return false
+	}
+	found := false
+	for _, entry := range entries {
+		name := entry.Name()
+		pid, err := strconv.Atoi(name)
+		if err != nil {
 			continue
 		}
-		removeSyntheticMountTarget(t)
+		markerPath := filepath.Join(markerDir, name)
+		if !processIsActive(pid) {
+			_ = os.Remove(markerPath)
+			continue
+		}
+		if !found && match(markerPath) {
+			found = true
+		}
+	}
+	return found
+}
+
+func syntheticMountMarkerDirHasActiveSyntheticOwner(markerDir string) bool {
+	return syntheticMountMarkerDirHasActiveProcessMatching(markerDir, func(markerPath string) bool {
+		raw, err := os.ReadFile(markerPath)
+		return err == nil && string(raw) == syntheticMountMarkerSynthetic
+	})
+}
+
+func syntheticMountMarkerDirHasActiveProcess(markerDir string) bool {
+	return syntheticMountMarkerDirHasActiveProcessMatching(markerDir, func(string) bool { return true })
+}
+
+// releaseSyntheticMountOwnerLocked drops one in-process owner of a target and
+// removes this process's marker when it was the last. The caller holds
+// syntheticMountMu.
+func releaseSyntheticMountOwnerLocked(reg SyntheticMountTargetRegistration) {
+	p := reg.Target.Path
+	if n := syntheticMountActive[p]; n > 1 {
+		syntheticMountActive[p] = n - 1
+		return
+	}
+	delete(syntheticMountActive, p)
+	_ = os.Remove(reg.MarkerFile)
+}
+
+// RegisterSyntheticMountTargets registers synthetic mount targets both
+// in-process (for concurrent commands in one pig-codex process) and in the
+// cross-process registry under TMPDIR (matching linux_run_main.rs:912-970).
+// A target that cannot be recorded is an error and nothing stays registered:
+// a command whose mount points other processes cannot see must not start.
+func RegisterSyntheticMountTargets(targets []SyntheticMountTarget) ([]SyntheticMountTargetRegistration, error) {
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	regs := make([]SyntheticMountTargetRegistration, 0, len(targets))
+	err := withSyntheticMountRegistryLock(func() error {
+		pidStr := strconv.Itoa(os.Getpid())
+		for _, t := range targets {
+			markerDir := syntheticMountMarkerDir(t.Path)
+			if err := os.MkdirAll(markerDir, 0o700); err != nil {
+				return fmt.Errorf("create synthetic mount marker directory %s: %w", markerDir, err)
+			}
+			if t.preExisting != nil &&
+				(syntheticMountActive[t.Path] > 0 || syntheticMountMarkerDirHasActiveSyntheticOwner(markerDir)) {
+				t.preExisting = nil
+			}
+			markerFile := filepath.Join(markerDir, pidStr)
+			// Preserve "synthetic\n" if this process already owns a synthetic
+			// registration for the same target.
+			wantContent := syntheticMountMarkerContents(t)
+			if existing, err := os.ReadFile(markerFile); err == nil && string(existing) == syntheticMountMarkerSynthetic {
+				wantContent = syntheticMountMarkerSynthetic
+			}
+			if err := os.WriteFile(markerFile, []byte(wantContent), 0o600); err != nil {
+				return fmt.Errorf("register synthetic mount target %s: %w", t.Path, err)
+			}
+			syntheticMountActive[t.Path]++
+			regs = append(regs, SyntheticMountTargetRegistration{
+				Target:     t,
+				MarkerFile: markerFile,
+				MarkerDir:  markerDir,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		syntheticMountMu.Lock()
+		for i := len(regs) - 1; i >= 0; i-- {
+			releaseSyntheticMountOwnerLocked(regs[i])
+		}
+		syntheticMountMu.Unlock()
+		return nil, err
+	}
+	return regs, nil
+}
+
+// CleanupSyntheticMountTargets decrements in-process refcounts, removes this
+// process's marker file only when its last in-process owner finishes, and
+// removes the host mountpoint only when no active process (in-process or
+// cross-process) still owns it (matching linux_run_main.rs:1035-1098). If the
+// registry cannot be locked, the owners are released and the empty mount
+// points stay on the host: removing one that another process still uses would
+// detach that process's protection.
+func CleanupSyntheticMountTargets(regs []SyntheticMountTargetRegistration) {
+	if len(regs) == 0 {
+		return
+	}
+	err := withSyntheticMountRegistryLock(func() error {
+		for i := len(regs) - 1; i >= 0; i-- {
+			releaseSyntheticMountOwnerLocked(regs[i])
+		}
+		for i := len(regs) - 1; i >= 0; i-- {
+			reg := regs[i]
+			if syntheticMountActive[reg.Target.Path] > 0 {
+				continue
+			}
+			if syntheticMountMarkerDirHasActiveProcess(reg.MarkerDir) {
+				continue
+			}
+			removeSyntheticMountTarget(reg.Target)
+			_ = os.Remove(reg.MarkerDir)
+		}
+		return nil
+	})
+	if err != nil {
+		syntheticMountMu.Lock()
+		for i := len(regs) - 1; i >= 0; i-- {
+			releaseSyntheticMountOwnerLocked(regs[i])
+		}
+		syntheticMountMu.Unlock()
 	}
 }
 
@@ -587,6 +766,31 @@ func BuildBwrapCommand(cfg ExecSandboxConfig, innerCmd []string) (*BwrapCommandS
 				return nil, err
 			}
 		}
+		// Protect the synthetic mount registry read-only where a writable bind
+		// exposes it (codex-rs/linux-sandbox/src/bwrap.rs:723-740).
+		if err := checkSyntheticMountRegistryRoot(); err != nil {
+			spec.CloseExtraFiles()
+			return nil, err
+		}
+		regRoot := syntheticMountRegistryRoot()
+		var regMount string
+		for _, wr := range allowedWritePaths {
+			if regRoot == wr || strings.HasPrefix(regRoot, wr+string(filepath.Separator)) {
+				regMount = regRoot
+				break
+			}
+			if strings.HasPrefix(wr, regRoot+string(filepath.Separator)) {
+				regMount = wr
+				break
+			}
+		}
+		if regMount != "" {
+			if err := os.MkdirAll(regRoot, 0o700); err != nil {
+				spec.CloseExtraFiles()
+				return nil, fmt.Errorf("create synthetic mount registry %s: %w", regRoot, err)
+			}
+			spec.Args = append(spec.Args, "--ro-bind", regMount, regMount)
+		}
 	}
 	spec.Args = append(spec.Args, "--unshare-user", "--unshare-pid", "--unshare-ipc")
 	if !cfg.NetworkAccess {
@@ -700,7 +904,11 @@ func wrapCommandWithOSSandbox(cfg ExecSandboxConfig, innerCmd []string) (wrapped
 		if prog == "" {
 			prog = "bwrap"
 		}
-		registered := RegisterSyntheticMountTargets(spec.SyntheticMountTargets)
+		registered, err := RegisterSyntheticMountTargets(spec.SyntheticMountTargets)
+		if err != nil {
+			spec.CloseExtraFiles()
+			return wrappedSandboxCmd{}, err
+		}
 		var cleanupOnce sync.Once
 		cleanup := func() {
 			cleanupOnce.Do(func() {

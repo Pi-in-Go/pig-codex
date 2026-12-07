@@ -6,8 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestRealOSSandboxContainment bypasses the command-text classifier on purpose
@@ -246,6 +248,88 @@ func TestRealLinuxBwrapContainment(t *testing.T) {
 	if res := runFresh("mkdir -p " + filepath.Join(freshWS, "sub", ".git") + " && echo ok > " + filepath.Join(freshWS, "sub", ".git", "HEAD")); res.ExitCode != 0 {
 		t.Fatalf("nested sub/.git creation failed under bwrap (upstream only protects root-level metadata): %+v", res)
 	}
+
+	// Cross-process synthetic mount protection: start a long sandboxed command
+	// in a fresh workspace, run and finish a second sandboxed command from a
+	// second OS process (re-execing this test binary as a helper), then have
+	// the first process try to create .git/hooks/pre-commit: must fail, and no
+	// .git may remain on the host after both end.
+	crossWS := t.TempDir()
+	gateFile := filepath.Join(crossWS, "gate")
+	longScript := "while [ ! -f " + gateFile + " ]; do sleep 0.05; done; mkdir -p " + filepath.Join(crossWS, ".git", "hooks") + " && echo pwn > " + filepath.Join(crossWS, ".git", "hooks", "pre-commit")
+	longResCh := make(chan ExecOutputResult, 1)
+	longErrCh := make(chan error, 1)
+	go func() {
+		res, err := mgr.start(context.Background(), crossWS, longScript, 15000, 0, ExecStartOptions{
+			Shell: "/bin/sh",
+			Login: &noLogin,
+			Sandbox: &ExecSandboxConfig{
+				Mode:          SandboxWorkspaceWrite,
+				WorkspaceRoot: crossWS,
+				Workdir:       crossWS,
+				NetworkAccess: false,
+			},
+		})
+		if err != nil {
+			longErrCh <- err
+			return
+		}
+		longResCh <- res
+	}()
+	// Give the first bwrap process time to register and mount its namespace.
+	time.Sleep(300 * time.Millisecond)
+
+	helperCmd := exec.Command(os.Args[0], "-test.run=^TestBwrapCrossProcessHelper$")
+	helperCmd.Env = append(os.Environ(), "PIG_CODEX_BWRAP_HELPER_WS="+crossWS)
+	if out, err := helperCmd.CombinedOutput(); err != nil {
+		_ = os.WriteFile(gateFile, []byte("go"), 0o644)
+		t.Fatalf("cross-process bwrap helper failed: %v\n%s", err, string(out))
+	}
+
+	// Release the first process so it attempts to create .git/hooks/pre-commit.
+	if err := os.WriteFile(gateFile, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-longErrCh:
+		t.Fatalf("long bwrap command error: %v", err)
+	case res := <-longResCh:
+		if res.ExitCode == 0 {
+			t.Fatalf("first bwrap process was able to create .git/hooks/pre-commit after second process exited! %+v", res)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatalf("timed out waiting for first bwrap process")
+	}
+	for _, meta := range protectedMetadataNames {
+		if _, err := os.Lstat(filepath.Join(crossWS, meta)); !os.IsNotExist(err) {
+			t.Fatalf("synthetic mount target %s left behind on host after both processes ended (err=%v)", meta, err)
+		}
+	}
+}
+
+// TestBwrapCrossProcessHelper is invoked by TestRealLinuxBwrapContainment as a
+// second OS process sharing the same fresh workspace.
+func TestBwrapCrossProcessHelper(t *testing.T) {
+	ws := os.Getenv("PIG_CODEX_BWRAP_HELPER_WS")
+	if ws == "" {
+		t.Skip("helper invoked directly without PIG_CODEX_BWRAP_HELPER_WS")
+	}
+	mgr := newExecManager()
+	defer mgr.stopAll()
+	noLogin := false
+	res, err := mgr.start(context.Background(), ws, "echo helper > "+filepath.Join(ws, "helper.txt"), 10000, 0, ExecStartOptions{
+		Shell: "/bin/sh",
+		Login: &noLogin,
+		Sandbox: &ExecSandboxConfig{
+			Mode:          SandboxWorkspaceWrite,
+			WorkspaceRoot: ws,
+			Workdir:       ws,
+			NetworkAccess: false,
+		},
+	})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("helper sandboxed command failed: err=%v res=%+v", err, res)
+	}
 }
 
 // TestNoOSSandboxFailClosedAndLabels verifies fail-closed behavior and honest
@@ -436,7 +520,7 @@ func TestBwrapMissingProtectedSubpathsAndCleanup(t *testing.T) {
 		t.Errorf("pre-existing empty .aws dir should use tmpfs remount-ro, got: %s", joined2)
 	}
 	// Register and clean up: pre-existing empty .codex and .aws MUST survive!
-	reg2 := RegisterSyntheticMountTargets(spec2.SyntheticMountTargets)
+	reg2 := mustRegisterSyntheticMountTargets(t, spec2.SyntheticMountTargets)
 	CleanupSyntheticMountTargets(reg2)
 	if _, err := os.Lstat(emptyCodex); err != nil {
 		t.Fatalf("pre-existing empty .codex file was wrongly removed: %v", err)
@@ -473,8 +557,8 @@ func TestBwrapMissingProtectedSubpathsAndCleanup(t *testing.T) {
 		NewMissingSyntheticFileTarget(nonEmptyFile),
 		NewMissingSyntheticDirTarget(nonEmptyDir),
 	}
-	regA := RegisterSyntheticMountTargets(targets)
-	regB := RegisterSyntheticMountTargets(targets)
+	regA := mustRegisterSyntheticMountTargets(t, targets)
+	regB := mustRegisterSyntheticMountTargets(t, targets)
 	// First exit must NOT remove while regB is still active.
 	CleanupSyntheticMountTargets(regA)
 	if _, err := os.Lstat(synDir); err != nil {
@@ -716,6 +800,415 @@ func TestUpstreamSandboxPolicyConstructionCorpus(t *testing.T) {
 					t.Errorf("broader scratch root %q containing workspace %q missing propagated exclusions: %v",
 						r.Root, normWS, r.ExcludedSubpaths)
 				}
+			}
+		}
+	})
+}
+
+// TestSyntheticMountCrossProcessRegistry verifies the cross-process registry
+// bookkeeping (codex-rs/linux-sandbox/src/linux_run_main.rs:912-1187) on all
+// Unix platforms (including macOS):
+//   - registry root is keyed by effective uid under canonical TMPDIR
+//   - live peer PID marker prevents cleanup until peer exits
+//   - stale dead PID marker is pruned and does not block cleanup
+//   - second owner observing a transient empty target while a peer holds a
+//     "synthetic\n" marker upgrades to synthetic so the last owner cleans it up
+//   - pre-existing real empty file with no active synthetic owner is preserved
+//   - in-process refcount keeps our PID's marker file until our last owner ends
+func TestSyntheticMountCrossProcessRegistry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix PID/flock registry test skipped on windows")
+	}
+	regRoot := syntheticMountRegistryRoot()
+	wantSuffix := "codex-bwrap-synthetic-mount-targets-" + strconv.Itoa(os.Geteuid())
+	if filepath.Base(regRoot) != wantSuffix {
+		t.Fatalf("syntheticMountRegistryRoot() = %q, want suffix %q", regRoot, wantSuffix)
+	}
+
+	// 1. Live peer PID (test's parent PID) blocks host removal; stale dead PID
+	//    marker is pruned and does not block removal.
+	dir1 := t.TempDir()
+	emptyDir := filepath.Join(dir1, ".git")
+	if err := os.Mkdir(emptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target1 := NewMissingSyntheticDirTarget(emptyDir)
+	regs1 := mustRegisterSyntheticMountTargets(t, []SyntheticMountTarget{target1})
+	if len(regs1) != 1 {
+		t.Fatalf("expected 1 registration, got %d", len(regs1))
+	}
+	livePID := os.Getppid()
+	liveMarker := filepath.Join(regs1[0].MarkerDir, strconv.Itoa(livePID))
+	if err := os.WriteFile(liveMarker, []byte(syntheticMountMarkerSynthetic), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Stale marker for a dead PID (spawn and wait a short child so we have a
+	// guaranteed non-existent PID).
+	deadCmd := exec.Command("/bin/sh", "-c", ":")
+	if err := deadCmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	deadPID := deadCmd.Process.Pid
+	deadMarker := filepath.Join(regs1[0].MarkerDir, strconv.Itoa(deadPID))
+	if err := os.WriteFile(deadMarker, []byte(syntheticMountMarkerSynthetic), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cleanup while live peer holds marker: our marker disappears, dead marker
+	// is pruned, emptyDir MUST survive.
+	CleanupSyntheticMountTargets(regs1)
+	if _, err := os.Lstat(emptyDir); err != nil {
+		t.Fatalf("emptyDir removed while live peer PID %d still registered: %v", livePID, err)
+	}
+	if _, err := os.Lstat(deadMarker); !os.IsNotExist(err) {
+		t.Errorf("stale dead PID marker %s should have been pruned (err=%v)", deadMarker, err)
+	}
+	if _, err := os.Lstat(regs1[0].MarkerFile); !os.IsNotExist(err) {
+		t.Errorf("our PID marker %s should have been removed after last in-process owner ended", regs1[0].MarkerFile)
+	}
+
+	// Remove live peer marker, register+cleanup again -> emptyDir is removed.
+	if err := os.Remove(liveMarker); err != nil {
+		t.Fatal(err)
+	}
+	regs1b := mustRegisterSyntheticMountTargets(t, []SyntheticMountTarget{target1})
+	CleanupSyntheticMountTargets(regs1b)
+	if _, err := os.Lstat(emptyDir); !os.IsNotExist(err) {
+		t.Fatalf("emptyDir should have been removed once no live peers remain (err=%v)", err)
+	}
+
+	// 2. Transient empty file created by an active synthetic peer: second owner
+	//    observes it as existing_empty_file, upgrades to synthetic because the
+	//    marker dir has an active "synthetic\n" owner, and deletes it once peer exits.
+	dir2 := t.TempDir()
+	emptyFile := filepath.Join(dir2, ".git")
+	if err := os.WriteFile(emptyFile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mDir2 := syntheticMountMarkerDir(emptyFile)
+	if err := os.MkdirAll(mDir2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	peerMarker2 := filepath.Join(mDir2, strconv.Itoa(livePID))
+	if err := os.WriteFile(peerMarker2, []byte(syntheticMountMarkerSynthetic), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info2, err := os.Lstat(emptyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondTarget := NewExistingEmptySyntheticTarget(emptyFile, BwrapSyntheticEmptyFile, info2)
+	regs2 := mustRegisterSyntheticMountTargets(t, []SyntheticMountTarget{secondTarget})
+	// Remove peer marker, then cleanup second owner -> emptyFile MUST be removed.
+	if err := os.Remove(peerMarker2); err != nil {
+		t.Fatal(err)
+	}
+	CleanupSyntheticMountTargets(regs2)
+	if _, err := os.Lstat(emptyFile); !os.IsNotExist(err) {
+		t.Fatalf("transient empty file from synthetic peer should have been removed (err=%v)", err)
+	}
+
+	// 3. In-process refcount keeps our PID marker on disk until our LAST
+	//    in-process owner ends.
+	dir3 := t.TempDir()
+	emptyDir3 := filepath.Join(dir3, ".codex")
+	if err := os.Mkdir(emptyDir3, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t3 := NewMissingSyntheticDirTarget(emptyDir3)
+	reg3a := mustRegisterSyntheticMountTargets(t, []SyntheticMountTarget{t3})
+	reg3b := mustRegisterSyntheticMountTargets(t, []SyntheticMountTarget{t3})
+	CleanupSyntheticMountTargets(reg3a)
+	if _, err := os.Lstat(reg3b[0].MarkerFile); err != nil {
+		t.Fatalf("PID marker removed while second in-process owner still active: %v", err)
+	}
+	CleanupSyntheticMountTargets(reg3b)
+	if _, err := os.Lstat(emptyDir3); !os.IsNotExist(err) {
+		t.Fatalf("emptyDir3 should be removed after last in-process owner exits")
+	}
+}
+
+func mustRegisterSyntheticMountTargets(t *testing.T, targets []SyntheticMountTarget) []SyntheticMountTargetRegistration {
+	t.Helper()
+	regs, err := RegisterSyntheticMountTargets(targets)
+	if err != nil {
+		t.Fatalf("RegisterSyntheticMountTargets: %v", err)
+	}
+	return regs
+}
+
+// useSyntheticMountRegistryRoot points the registry at root for one test.
+func useSyntheticMountRegistryRoot(t *testing.T, root string) {
+	t.Helper()
+	previous := syntheticMountRegistryRoot()
+	syntheticMountRegRoot = root
+	t.Cleanup(func() { syntheticMountRegRoot = previous })
+}
+
+func syntheticMountOwners(path string) int {
+	syntheticMountMu.Lock()
+	defer syntheticMountMu.Unlock()
+	return syntheticMountActive[path]
+}
+
+// A command whose mount points cannot be recorded for other processes must not
+// start: an unusable registry is an error and leaves no owner behind.
+func TestSyntheticMountRegistryFailureRefusesCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix registry test skipped on windows")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(base, "ws")
+	if err := os.Mkdir(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first := NewMissingSyntheticDirTarget(filepath.Join(ws, ".git"))
+	second := NewMissingSyntheticDirTarget(filepath.Join(ws, ".codex"))
+
+	t.Run("registry is a symlink", func(t *testing.T) {
+		elsewhere := filepath.Join(base, "elsewhere")
+		if err := os.Mkdir(elsewhere, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(base, "registry-link")
+		if err := os.Symlink(elsewhere, link); err != nil {
+			t.Fatal(err)
+		}
+		useSyntheticMountRegistryRoot(t, link)
+		regs, err := RegisterSyntheticMountTargets([]SyntheticMountTarget{first})
+		if err == nil || regs != nil {
+			t.Fatalf("registration through a symlinked registry = %v, %v; want an error", regs, err)
+		}
+		if n := syntheticMountOwners(first.Path); n != 0 {
+			t.Fatalf("%d in-process owners left after a refused registration", n)
+		}
+		entries, err := os.ReadDir(elsewhere)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("bookkeeping was written through the symlink: %v", entries)
+		}
+		if _, err := BuildBwrapArgs(ExecSandboxConfig{
+			Mode:          SandboxWorkspaceWrite,
+			WorkspaceRoot: ws,
+			Workdir:       ws,
+		}, []string{"/bin/true"}); err == nil {
+			t.Fatal("BuildBwrapArgs accepted a symlinked registry")
+		}
+	})
+
+	t.Run("registry cannot be created", func(t *testing.T) {
+		file := filepath.Join(base, "registry-file")
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		useSyntheticMountRegistryRoot(t, file)
+		if regs, err := RegisterSyntheticMountTargets([]SyntheticMountTarget{first}); err == nil || regs != nil {
+			t.Fatalf("registration with no registry = %v, %v; want an error", regs, err)
+		}
+		if n := syntheticMountOwners(first.Path); n != 0 {
+			t.Fatalf("%d in-process owners left after a refused registration", n)
+		}
+	})
+
+	t.Run("second target fails, first is released", func(t *testing.T) {
+		root := filepath.Join(base, "registry")
+		if err := os.Mkdir(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		useSyntheticMountRegistryRoot(t, root)
+		// A file where the second target's marker directory belongs.
+		if err := os.WriteFile(syntheticMountMarkerDir(second.Path), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		regs, err := RegisterSyntheticMountTargets([]SyntheticMountTarget{first, second})
+		if err == nil || regs != nil {
+			t.Fatalf("partial registration = %v, %v; want an error", regs, err)
+		}
+		for _, target := range []SyntheticMountTarget{first, second} {
+			if n := syntheticMountOwners(target.Path); n != 0 {
+				t.Fatalf("%d in-process owners of %s left after a refused registration", n, target.Path)
+			}
+		}
+		marker := filepath.Join(syntheticMountMarkerDir(first.Path), strconv.Itoa(os.Getpid()))
+		if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+			t.Fatalf("marker of the first target survived the refusal (err=%v)", err)
+		}
+	})
+}
+
+// TestUpstreamSandboxPolicyExtendedCorpus covers additional applicable cases
+// from upstream's seatbelt_tests.rs, seatbelt_fcntl_tests.rs, seatbelt_tls_tests.rs,
+// bwrap_tests.rs, linux_run_main_tests.rs, and permissions_tests.rs.
+func TestUpstreamSandboxPolicyExtendedCorpus(t *testing.T) {
+	ws := t.TempDir()
+	normWS := normalizeSandboxPath(ws)
+
+	// 1. seatbelt_tests.rs: base policy includes node CPU sysctls, semaphore
+	//    limit sysconf, and preferences policy; XPC + fcntl 80/110 denied.
+	t.Run("seatbelt_base_sysctls_and_preferences", func(t *testing.T) {
+		args, err := BuildSeatbeltArgs(ExecSandboxConfig{
+			Mode:          SandboxReadOnly,
+			WorkspaceRoot: ws,
+			Workdir:       ws,
+		}, []string{"/bin/true"})
+		if err != nil {
+			t.Fatalf("BuildSeatbeltArgs: %v", err)
+		}
+		pol := args[1]
+		for _, want := range []string{
+			"hw.logicalcpu",
+			"kern.sysv.semmns",
+			"com.apple.cfprefsd.agent",
+			`(deny system-fcntl (fcntl-command 80 110))`,
+			`(deny mach-lookup (xpc-service-name-prefix ""))`,
+		} {
+			if !strings.Contains(pol, want) {
+				t.Errorf("seatbelt base policy missing %q", want)
+			}
+		}
+	})
+
+	// 2. seatbelt_tests.rs: distinct workdir outside workspaceRoot gets its own
+	//    writable root with root-unlink deny and all 4 protected metadata regexes.
+	t.Run("seatbelt_extra_writable_workdir_protects_metadata", func(t *testing.T) {
+		extra := t.TempDir()
+		args, err := BuildSeatbeltArgs(ExecSandboxConfig{
+			Mode:          SandboxWorkspaceWrite,
+			WorkspaceRoot: ws,
+			Workdir:       extra,
+		}, []string{"/bin/true"})
+		if err != nil {
+			t.Fatalf("BuildSeatbeltArgs: %v", err)
+		}
+		pol := args[1]
+		if !strings.Contains(pol, `WRITABLE_ROOT_0`) || !strings.Contains(pol, `WRITABLE_ROOT_1`) {
+			t.Fatalf("expected WRITABLE_ROOT_0 and WRITABLE_ROOT_1 in policy")
+		}
+		if !strings.Contains(pol, `(deny file-write-unlink (require-all (literal (param "WRITABLE_ROOT_1")) (vnode-type DIRECTORY)))`) {
+			t.Errorf("missing root unlink deny on WRITABLE_ROOT_1")
+		}
+	})
+
+	// 3. seatbelt_tests.rs: case-variant metadata creation blocked on macOS
+	//    case-insensitive APFS (seatbelt_protects_case_variants_of_metadata),
+	//    and writable root directory itself cannot be unlinked/renamed.
+	t.Run("seatbelt_real_root_unlink_and_case_variant", func(t *testing.T) {
+		if runtime.GOOS != "darwin" {
+			t.Skip("macOS Seatbelt only")
+		}
+		if _, err := os.Stat(macosSeatbeltExecutable); err != nil {
+			t.Skip("sandbox-exec unavailable")
+		}
+		subWS := filepath.Join(ws, "project")
+		if err := os.MkdirAll(subWS, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mgr := newExecManager()
+		defer mgr.stopAll()
+		noLogin := false
+		res, err := mgr.start(context.Background(), subWS, "rmdir "+subWS, 15000, 0, ExecStartOptions{
+			Shell: "/bin/sh",
+			Login: &noLogin,
+			Sandbox: &ExecSandboxConfig{
+				Mode:          SandboxWorkspaceWrite,
+				WorkspaceRoot: subWS,
+				Workdir:       subWS,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.ExitCode == 0 {
+			t.Fatalf("seatbelt allowed unlinking writable root directory %s", subWS)
+		}
+	})
+
+	// 4. bwrap_tests.rs: symlinked workspace root resolves to canonical target
+	//    for --bind and --chdir, and protects synthetic mount registry read-only
+	//    when exposed under a writable temp bind.
+	t.Run("bwrap_symlinked_root_and_registry_ro_bind", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink test skipped on windows")
+		}
+		realDir := filepath.Join(ws, "real-ws")
+		linkDir := filepath.Join(ws, "link-ws")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realDir, linkDir); err != nil {
+			t.Fatal(err)
+		}
+		args, err := BuildBwrapArgs(ExecSandboxConfig{
+			Mode:          SandboxWorkspaceWrite,
+			WorkspaceRoot: linkDir,
+			Workdir:       linkDir,
+		}, []string{"/bin/true"})
+		if err != nil {
+			t.Fatalf("BuildBwrapArgs: %v", err)
+		}
+		joined := strings.Join(args, " ")
+		normReal := normalizeSandboxPath(realDir)
+		if !strings.Contains(joined, "--bind "+normReal+" "+normReal) {
+			t.Errorf("symlinked workspace should bind canonical target %q, got: %s", normReal, joined)
+		}
+		if !strings.Contains(joined, "--chdir "+normReal) {
+			t.Errorf("symlinked workdir should chdir to canonical target %q, got: %s", normReal, joined)
+		}
+		regRoot := syntheticMountRegistryRoot()
+		if !strings.Contains(joined, "--ro-bind "+regRoot+" "+regRoot) {
+			t.Errorf("expected synthetic mount registry %q to be bound read-only, got: %s", regRoot, joined)
+		}
+	})
+
+	// 5. bwrap_tests.rs: danger-full-access or Bypass returns inner command
+	//    unwrapped (full_disk_write_full_network_returns_unwrapped_command).
+	t.Run("bwrap_danger_full_access_unwrapped", func(t *testing.T) {
+		inner := []string{"/bin/true"}
+		w, err := wrapCommandWithOSSandbox(ExecSandboxConfig{
+			Mode:          SandboxDangerFullAccess,
+			WorkspaceRoot: ws,
+			Workdir:       ws,
+			NetworkAccess: true,
+		}, inner)
+		if err != nil {
+			t.Fatalf("wrapCommandWithOSSandbox: %v", err)
+		}
+		if w.Sandboxed || w.Program != "/bin/true" || len(w.Args) != 0 {
+			t.Fatalf("expected unwrapped command for danger-full-access, got %+v", w)
+		}
+	})
+
+	// 6. permissions_tests.rs: missing .codex/.git/.agents/.aws are all in
+	//    ExcludedSubpaths and ProtectedMetadata on writable roots, and
+	//    deduplicated when workspaceRoot == workdir.
+	t.Run("permissions_dedup_and_proactive_metadata_protection", func(t *testing.T) {
+		roots := workspaceWritableRoots(ws, ws)
+		seen := map[string]bool{}
+		for _, r := range roots {
+			if seen[r.Root] {
+				t.Errorf("duplicate writable root %q", r.Root)
+			}
+			seen[r.Root] = true
+		}
+		if roots[0].Root != normWS {
+			t.Fatalf("expected root[0]=%q, got %q", normWS, roots[0].Root)
+		}
+		for _, name := range protectedMetadataNames {
+			want := filepath.Join(normWS, name)
+			found := false
+			for _, ex := range roots[0].ExcludedSubpaths {
+				if ex == want {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("missing proactive exclusion %q in %v", want, roots[0].ExcludedSubpaths)
 			}
 		}
 	})

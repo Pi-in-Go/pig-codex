@@ -3,6 +3,7 @@
 package pigcodex
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"syscall"
@@ -34,4 +35,24 @@ func fileIdentity(info os.FileInfo) (uint64, uint64, bool) {
 		return 0, 0, false
 	}
 	return uint64(st.Dev), uint64(st.Ino), true
+}
+
+// processIsActive mirrors codex-rs/linux-sandbox/src/linux_run_main.rs:1100-1107.
+func processIsActive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	if err == nil {
+		return true
+	}
+	return !errors.Is(err, syscall.ESRCH)
+}
+
+func flockFile(f *os.File) error {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+}
+
+func funlockFile(f *os.File) error {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 }
