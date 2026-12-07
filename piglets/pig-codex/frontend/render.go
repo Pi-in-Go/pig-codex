@@ -1104,11 +1104,8 @@ func (s *codexSession) renderToastLocked(toast fe.Toast, cols int) []string {
 	}
 	pal := s.paletteLocked()
 	color := pal.fgAccent
-	prefix := "info"
-	switch toast.Level {
-	case fe.ToastError:
+	if toast.Level == fe.ToastError {
 		color = pal.fgError
-		prefix = "error"
 	}
 	text := strings.TrimRight(toast.Text, "\n")
 	if strings.TrimSpace(text) == "" && len(toast.Lines) > 0 {
@@ -1117,7 +1114,10 @@ func (s *codexSession) renderToastLocked(toast fe.Toast, cols int) []string {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	badge := s.style(color+ansiBold, "["+prefix+"] ")
+	badge := s.style(color+ansiBold, "• ")
+	if toast.Level == fe.ToastError {
+		badge = s.style(color+ansiBold, "■ ")
+	}
 	badgeW := tui.VisibleWidth(badge)
 	avail := max(4, cols-badgeW)
 	indent := strings.Repeat(" ", badgeW)
@@ -1275,13 +1275,27 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 	}
 
 	// Compact dockBelow (e.g. slash completion popup) if room permits.
+	// Upstream renders the slash command popup immediately above the composer with "› /cmd  desc"
+	// using dynamic column width (max visible command length + 2 spaces).
+	isSlashPopup := editor != nil && strings.HasPrefix(editor.Text, "/") && len(dockBelow) > 0
 	var suffix []string
-	for _, dl := range dockBelow {
-		if remaining <= 0 {
-			break
+	if isSlashPopup {
+		parsed := formatSlashPopupRows(dockBelow, cols)
+		for _, line := range parsed {
+			if remaining <= 0 {
+				break
+			}
+			prefix = append(prefix, line)
+			remaining--
 		}
-		suffix = append(suffix, clampLineWidth(dl, cols))
-		remaining--
+	} else {
+		for _, dl := range dockBelow {
+			if remaining <= 0 {
+				break
+			}
+			suffix = append(suffix, clampLineWidth(dl, cols))
+			remaining--
+		}
 	}
 
 	out := make([]string, 0, len(prefix)+len(primary)+len(suffix)+len(footerLines))
@@ -1307,6 +1321,71 @@ func filterDockLines(lines []string) []string {
 			continue
 		}
 		out = append(out, line)
+	}
+	return out
+}
+
+// formatSlashPopupRows converts PiG's stock autocomplete popup rows into
+// upstream Codex's compact column-aligned "› /cmd  desc" / "  /cmd  desc" format.
+func formatSlashPopupRows(lines []string, cols int) []string {
+	type entry struct {
+		selected bool
+		cmd      string
+		desc     string
+		raw      string
+	}
+	var entries []entry
+	maxCmdW := 0
+	for _, raw := range lines {
+		plain := tui.StripTerminalSequences(raw)
+		trimmed := strings.TrimSpace(plain)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "(") && strings.HasSuffix(trimmed, ")") && strings.Contains(trimmed, "/") {
+			continue
+		}
+		selected := false
+		rest := ""
+		if strings.HasPrefix(plain, "→ ") {
+			selected = true
+			rest = strings.TrimSpace(strings.TrimPrefix(plain, "→ "))
+		} else if strings.HasPrefix(plain, "  ") {
+			rest = strings.TrimSpace(strings.TrimPrefix(plain, "  "))
+		} else {
+			entries = append(entries, entry{raw: raw})
+			continue
+		}
+		fields := strings.SplitN(rest, " ", 2)
+		cmd := fields[0]
+		if !strings.HasPrefix(cmd, "/") {
+			cmd = "/" + cmd
+		}
+		desc := ""
+		if len(fields) == 2 {
+			desc = strings.TrimSpace(fields[1])
+		}
+		if w := tui.VisibleWidth(cmd); w > maxCmdW {
+			maxCmdW = w
+		}
+		entries = append(entries, entry{selected: selected, cmd: cmd, desc: desc})
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.raw != "" {
+			out = append(out, clampLineWidth(e.raw, cols))
+			continue
+		}
+		lead := "  "
+		if e.selected {
+			lead = "› "
+		}
+		if e.desc == "" {
+			out = append(out, clampLineWidth(lead+e.cmd, cols))
+			continue
+		}
+		pad := strings.Repeat(" ", max(2, maxCmdW-tui.VisibleWidth(e.cmd)+2))
+		out = append(out, clampLineWidth(lead+e.cmd+pad+e.desc, cols))
 	}
 	return out
 }

@@ -835,7 +835,7 @@ func TestExtensionLifecycleToolsAndSlashCommands(t *testing.T) {
 	}
 
 	h.sendRequest("cmd-status", map[string]any{"method": "command", "tool": "status", "args": ""})
-	if out := h.lastOutput(); !strings.Contains(out, "PiG-Codex Status") || !strings.Contains(out, "Overview") || !strings.Contains(out, "Configuration") || !strings.Contains(out, "Session") {
+	if out := h.lastOutput(); !strings.Contains(out, ">_ PiG-Codex (v") || !strings.Contains(out, "Overview") || !strings.Contains(out, "Configuration") || !strings.Contains(out, "Session") {
 		t.Fatalf("unexpected /status output: %q", out)
 	}
 
@@ -927,7 +927,7 @@ func TestNewCommandsAndToolsParity(t *testing.T) {
 
 	// /permissions interactive picker & inline arg.
 	h.mu.Lock()
-	h.selectQueue = []any{"Read Only — on-request + read-only"}
+	h.selectQueue = []any{"3. Read Only         Read workspace files, with approval required for edits or internet access"}
 	h.mu.Unlock()
 	h.sendRequest("cmd-perm-pick", map[string]any{"method": "command", "tool": "permissions", "args": ""})
 	if st := h.codexState(); st.ApprovalPolicy != string(ApprovalOnRequest) || st.SandboxMode != string(SandboxReadOnly) {

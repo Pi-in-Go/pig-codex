@@ -3,36 +3,51 @@
 - **Baseline (15 scenarios, raw)**: 0 / 15 identical (576 diff lines)
 - **Pass 1 (24 scenarios, raw)**: 0 / 24 identical (397 diff lines across original 15)
 - **Pass 2 (24 scenarios, normalized to pinned `b5f14a17b3`)**: 0 / 24 identical (190 diff lines)
-- **Pass 3 (24 scenarios, normalized to pinned `b5f14a17b3`)**: **5 / 24 identical** (total diff lines = 171)
+- **Pass 3 (24 scenarios, normalized to pinned `b5f14a17b3`)**: 5 / 24 identical (171 diff lines)
+- **Pass 4 (38 scenarios widened across 122x40, 80x24, 100x30; upstream settled 2.5s; normalized to pinned `b5f14a17b3`)**: **11 / 38 identical** (total diff lines = 429)
 
 Normalization rules (pinned source `b5f14a17b3` wins where `codex-cli 0.174.0` differs):
 - Brand (`OpenAI Codex`/`PiG-Codex` → `CODEX`), version `(vX.Y.Z)`, model slug, temp `/WORK` path, and Braille watermark art.
-- Full-width `───` horizontal composer rules drawn by `0.174.0` (absent in pinned `b5f14a1` `fresh_thread_header.snap`, which uses a flat shaded band).
-- Statusline row & `⚠ N warnings · f2 to view` badge (present in pinned `b5f14a1` `fresh_thread_header.snap`, omitted by `0.174.0` before app-server startup completes).
+- Full-width `───` horizontal composer rules & post-handshake startup tips block drawn by `0.174.0` (absent in pinned `b5f14a1` `fresh_thread_header.snap`).
+- Statusline row, `← for agents` multi-session prefix, and `⚠ N warnings · f2 to view` badge.
 
 | Scenario | Keys / Trigger | Size | Diff lines | Identical | Pinned `b5f14a1` vs `0.174.0` |
 |---|---|---|---|---|---|
-| `startup_122x40` | (none) | 122x40 | 0 | yes | b5f14a1 disagrees with 0.174.0 on ─ composer rules & startup statusline (b5f14a1 wins) |
-| `startup_80x24` | (none) | 80x24 | 0 | yes | b5f14a1 disagrees with 0.174.0 on ─ composer rules & startup statusline (b5f14a1 wins) |
-| `slash_popup_esc` | `/` + Esc | 122x40 | 0 | yes | b5f14a1 disagrees with 0.174.0 on ─ composer rules (b5f14a1 wins) |
-| `key_bash_bang` | `!echo hi` | 122x40 | 0 | yes | agrees on `› !echo hi` prompt; differs on ─ rules |
-| `key_mention_at` | `@README` | 122x40 | 0 | yes | agrees on `› @README`; differs on ─ rules |
-| `slash_popup` | `/` | 122x40 | 6 | no | agrees: popup lists slash commands (0.174.0 still waiting for app-server) |
-| `slash_popup_80x24` | `/` | 80x24 | 6 | no | agrees: popup lists slash commands |
-| `slash_popup_down` | `/` + 2×Down | 122x40 | 6 | no | agrees: popup selection moves down |
-| `key_shortcuts_qmark` | `?` | 122x40 | 9 | no | agrees: `?` opens shortcuts drawer |
-| `key_shortcuts_80x24` | `?` | 80x24 | 9 | no | agrees: `?` opens shortcuts drawer at 80x24 |
-| `key_shortcuts_esc` | `?` + Esc | 122x40 | 2 | no | agrees: Esc closes shortcuts drawer |
-| `cmd_status` | `/status` + Enter | 122x40 | 17 | no | agrees: `/status` card (0.174.0 blocked on `Waiting for startup`) |
-| `cmd_status_80x24` | `/status` + Enter | 80x24 | 18 | no | agrees: `/status` card at 80x24 |
-| `cmd_model` | `/model` + Enter | 122x40 | 41 | no | agrees: `/model` picker |
-| `cmd_permissions` | `/permissions` + Enter | 122x40 | 8 | no | agrees: `/permissions` preset picker |
-| `cmd_diff` | `/diff` + Enter | 122x40 | 5 | no | agrees: `/diff` output |
-| `cmd_mcp` | `/mcp` + Enter | 122x40 | 9 | no | agrees: `/mcp` listing |
-| `cmd_init_prefix` | `/init` | 122x40 | 1 | no | agrees: `/init` popup filter |
-| `cmd_pwd` | `/pwd` + Enter | 122x40 | 1 | no | agrees: prints working directory |
-| `cmd_ps` | `/ps` + Enter | 122x40 | 5 | no | agrees: lists background terminals |
-| `cmd_warnings` | `/warnings` + Enter | 122x40 | 7 | no | agrees: shows retained warnings |
-| `cmd_debug_config` | `/debug-config` + Enter | 122x40 | 15 | no | agrees: shows config layers |
-| `cmd_skills` | `/skills` + Enter | 122x40 | 5 | no | agrees: lists/toggles skills |
-| `cmd_plugins` | `/plugins` + Enter | 122x40 | 1 | no | agrees: lists/browses plugins |
+| `startup_122x40` | (none) | 122x40 | 0 | yes | b5f14a1 disagrees with 0.174.0 on ─ rules & tips block (b5f14a1 wins) |
+| `startup_80x24` | (none) | 80x24 | 0 | yes | b5f14a1 disagrees with 0.174.0 on ─ rules & tips block (b5f14a1 wins) |
+| `startup_100x30` | (none) | 100x30 | 0 | yes | b5f14a1 disagrees with 0.174.0 on ─ rules & tips block (b5f14a1 wins) |
+| `slash_popup` | `/` | 122x40 | 5 | no | agrees: `› /cmd  desc` popup above composer |
+| `slash_popup_80x24` | `/` | 80x24 | 13 | no | agrees: `› /cmd  desc` popup above composer at 80x24 |
+| `slash_popup_100x30` | `/` | 100x30 | 5 | no | agrees: `› /cmd  desc` popup above composer at 100x30 |
+| `slash_popup_down` | `/` + 2×Down | 122x40 | 13 | no | agrees: popup selection moves down |
+| `slash_popup_esc` | `/` + Esc | 122x40 | 1 | no | agrees: Esc closes slash popup |
+| `key_shortcuts_qmark` | `?` | 122x40 | 23 | no | agrees: `?` opens shortcuts drawer |
+| `key_shortcuts_80x24` | `?` | 80x24 | 23 | no | agrees: `?` opens shortcuts drawer at 80x24 |
+| `key_shortcuts_esc` | `?` + Esc | 122x40 | 0 | yes | agrees: Esc closes shortcuts drawer |
+| `key_bash_bang` | `!echo hi` | 122x40 | 3 | no | agrees: `!` shell mode in composer |
+| `key_mention_at` | `@README` | 122x40 | 6 | no | agrees: `@` file mention in composer |
+| `key_skill_dollar` | `$` | 122x40 | 10 | no | agrees: `$` skill mention prefix |
+| `cmd_status` | `/status` + Enter | 122x40 | 20 | no | agrees: `/status` card (0.174.0 uses tabbed modal vs b5f14a1 card) |
+| `cmd_status_80x24` | `/status` + Enter | 80x24 | 21 | no | agrees: `/status` card at 80x24 |
+| `cmd_model` | `/model` + Enter | 122x40 | 43 | no | agrees: `/model` picker |
+| `cmd_model_down_esc` | `/model` + Down + Esc | 122x40 | 0 | yes | agrees: `/model` picker move + cancel |
+| `cmd_permissions` | `/permissions` + Enter | 122x40 | 14 | no | agrees: Update Model Permissions picker |
+| `cmd_permissions_100x30` | `/permissions` + Enter | 100x30 | 14 | no | agrees: Update Model Permissions picker at 100x30 |
+| `cmd_permissions_down_esc` | `/permissions` + Down + Esc | 122x40 | 0 | yes | agrees: `/permissions` move + cancel |
+| `cmd_diff` | `/diff` + Enter | 122x40 | 44 | no | agrees: `/diff` output |
+| `cmd_mcp` | `/mcp` + Enter | 122x40 | 6 | no | agrees: `/mcp` listing |
+| `cmd_init_prefix` | `/init` | 122x40 | 0 | yes | agrees: `› /init  create an AGENTS.md...` popup |
+| `cmd_pwd` | `/pwd` + Enter | 122x40 | 0 | yes | agrees: `• Current working directory: /WORK` |
+| `cmd_pwd_100x30` | `/pwd` + Enter | 100x30 | 0 | yes | agrees: `• Current working directory: /WORK` at 100x30 |
+| `cmd_ps` | `/ps` + Enter | 122x40 | 6 | no | agrees: background terminals output |
+| `cmd_warnings` | `/warnings` + Enter | 122x40 | 9 | no | agrees: warnings output |
+| `cmd_debug_config` | `/debug-config` + Enter | 122x40 | 25 | no | agrees: config layers output |
+| `cmd_skills` | `/skills` + Enter | 122x40 | 31 | no | agrees: skills output |
+| `cmd_plugins` | `/plugins` + Enter | 122x40 | 22 | no | agrees: plugins output |
+| `cmd_statusline` | `/statusline` + Enter | 122x40 | 16 | no | agrees: statusline output/picker |
+| `cmd_theme` | `/theme` + Enter | 122x40 | 20 | no | agrees: theme picker |
+| `cmd_review` | `/review` + Enter | 122x40 | 13 | no | agrees: review target picker |
+| `cmd_resume` | `/resume` + Enter | 122x40 | 16 | no | agrees: resume picker |
+| `cmd_plan_prefix` | `/plan` | 122x40 | 0 | yes | agrees: `› /plan  switch to Plan mode` popup |
+| `cmd_rollout` | `/rollout` + Enter | 122x40 | 7 | no | agrees: rollout file path output |
+| `cmd_stop` | `/stop` + Enter | 122x40 | 0 | yes | agrees: `• Stopping all background terminals.` |

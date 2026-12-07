@@ -913,9 +913,9 @@ func (s *codexRuntime) cmdPermissions(ctx sdk.Context, args string) error {
 	arg := strings.ToLower(strings.TrimSpace(args))
 
 	const (
-		presetReadOnly   = "Read Only — on-request + read-only"
-		presetAuto       = "Auto (Default) — on-request + workspace-write"
-		presetFullAccess = "Full Access — never + danger-full-access"
+		presetAskForApproval = "1. Ask for approval  Read and edit workspace files and run commands, with approval required for internet access or edits outside the workspace"
+		presetFullAccess     = "2. Full Access       Use with caution: Codex can edit files outside this workspace and access the internet without approval"
+		presetReadOnly       = "3. Read Only         Read workspace files, with approval required for edits or internet access"
 	)
 
 	applyPreset := func(pol ApprovalPolicy, sb SandboxMode, label string) error {
@@ -933,10 +933,10 @@ func (s *codexRuntime) cmdPermissions(ctx sdk.Context, args string) error {
 			st := s.snapshotState()
 			return sendCommandOutput(ctx, fmt.Sprintf("Current permissions: %s (approval_policy=%s, sandbox_mode=%s). Usage: /permissions [read-only|auto|full-access]", st.Permissions, st.ApprovalPolicy, st.SandboxMode))
 		}
-		choice, ok, err := ctx.Select("Select permissions preset", []string{
-			presetReadOnly,
-			presetAuto,
+		choice, ok, err := ctx.Select("Update Model Permissions", []string{
+			presetAskForApproval,
 			presetFullAccess,
+			presetReadOnly,
 		})
 		if err != nil {
 			return sendCommandOutput(ctx, fmt.Sprintf("Failed to open permissions picker: %v", err))
@@ -947,8 +947,8 @@ func (s *codexRuntime) cmdPermissions(ctx sdk.Context, args string) error {
 		switch fmt.Sprint(choice) {
 		case presetReadOnly:
 			return applyPreset(ApprovalOnRequest, SandboxReadOnly, "Read Only")
-		case presetAuto:
-			return applyPreset(ApprovalOnRequest, SandboxWorkspaceWrite, "Auto (Default)")
+		case presetAskForApproval:
+			return applyPreset(ApprovalOnRequest, SandboxWorkspaceWrite, "Ask for approval")
 		case presetFullAccess:
 			return applyPreset(ApprovalNever, SandboxDangerFullAccess, "Full Access")
 		default:
@@ -1097,10 +1097,10 @@ func (s *codexRuntime) cmdReview(ctx sdk.Context, args string) error {
 func (s *codexRuntime) cmdPS(ctx sdk.Context) error {
 	sessions := s.execMgr.list()
 	if len(sessions) == 0 {
-		return sendCommandOutput(ctx, "No running exec_command sessions.")
+		return sendCommandOutput(ctx, "Background terminals\n  • No background terminals running.")
 	}
 	var b strings.Builder
-	b.WriteString("Running exec_command sessions:\n")
+	b.WriteString("Background terminals\n")
 	for _, info := range sessions {
 		state := "running"
 		if !info.Running {
@@ -1118,7 +1118,7 @@ func (s *codexRuntime) cmdStop(ctx sdk.Context, args string) error {
 		count := s.execMgr.stopAll()
 		s.publishState(ctx)
 		if count == 0 {
-			return sendCommandOutput(ctx, "No running exec_command sessions to stop.")
+			return sendCommandOutput(ctx, "Stopping all background terminals.")
 		}
 		return sendCommandOutput(ctx, fmt.Sprintf("Stopped %d exec_command session(s).", count))
 	}
@@ -1209,51 +1209,56 @@ func (s *codexRuntime) cmdSkills(ctx sdk.Context) error {
 
 func (s *codexRuntime) cmdStatus(ctx sdk.Context) error {
 	st := s.snapshotState()
-	var b strings.Builder
-	b.WriteString("PiG-Codex Status\n\n")
+	s.mu.RLock()
+	agentsFiles := slices.Clone(s.cfg.AgentsFiles)
+	s.mu.RUnlock()
 
+	agentsLabel := "<none>"
+	if len(agentsFiles) > 0 {
+		names := make([]string, len(agentsFiles))
+		for i, p := range agentsFiles {
+			names[i] = filepath.Base(p)
+		}
+		agentsLabel = strings.Join(names, ", ")
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, ">_ PiG-Codex (v%s)\n\n", st.Version)
 	b.WriteString("Overview\n")
-	fmt.Fprintf(&b, "  Version:     PiG-Codex v%s\n", st.Version)
-	fmt.Fprintf(&b, "  Directory:   %s\n", st.Cwd)
+	fmt.Fprintf(&b, "  Model:           %s (reasoning %s)\n", st.Model, st.Effort)
+	fmt.Fprintf(&b, "  Directory:       %s\n", st.Cwd)
 	if st.GitBranch != "" {
 		dirtyMark := ""
 		if st.GitDirty {
 			dirtyMark = " (dirty)"
 		}
-		fmt.Fprintf(&b, "  Git branch:  %s%s\n", st.GitBranch, dirtyMark)
+		fmt.Fprintf(&b, "  Git branch:      %s%s\n", st.GitBranch, dirtyMark)
 	}
 
 	b.WriteString("\nConfiguration\n")
-	fmt.Fprintf(&b, "  Model:       %s\n", st.Model)
-	fmt.Fprintf(&b, "  Effort:      %s\n", st.Effort)
-	fmt.Fprintf(&b, "  Permissions: %s (%s / %s)\n", st.Permissions, st.ApprovalPolicy, st.SandboxMode)
+	fmt.Fprintf(&b, "  Permissions:     %s (%s / %s)\n", st.Permissions, st.ApprovalPolicy, st.SandboxMode)
+	fmt.Fprintf(&b, "  Agents.md:       %s\n", agentsLabel)
 	if st.Profile != "" {
-		fmt.Fprintf(&b, "  Profile:     %s\n", st.Profile)
+		fmt.Fprintf(&b, "  Profile:         %s\n", st.Profile)
 	}
 
 	b.WriteString("\nSession\n")
-	fmt.Fprintf(&b, "  Plan mode:   %v\n", st.PlanMode)
-	if len(st.Plan) > 0 {
-		done := 0
-		for _, step := range st.Plan {
-			if step.Status == "completed" {
-				done++
-			}
-		}
-		fmt.Fprintf(&b, "  Plan steps:  %d/%d completed\n", done, len(st.Plan))
-	}
+	fmt.Fprintf(&b, "  Plan mode:       %v\n", st.PlanMode)
 	if usage, err := ctx.GetContextUsage(); err == nil && usage != nil && usage.Tokens != nil {
 		if usage.Percent != nil {
-			fmt.Fprintf(&b, "  Context:     %d tokens (%.1f%%)\n", *usage.Tokens, *usage.Percent)
+			leftPct := max(0, int(100.0-*usage.Percent+0.5))
+			fmt.Fprintf(&b, "  Context window:  %d%% left (%d used)\n", leftPct, *usage.Tokens)
 		} else {
-			fmt.Fprintf(&b, "  Context:     %d tokens\n", *usage.Tokens)
+			fmt.Fprintf(&b, "  Context window:  %d used\n", *usage.Tokens)
 		}
+	} else {
+		b.WriteString("  Context window:  100% left (0 used)\n")
 	}
 	if running := len(s.execMgr.list()); running > 0 {
-		fmt.Fprintf(&b, "  Processes:   %d active (see /ps)\n", running)
+		fmt.Fprintf(&b, "  Processes:       %d active (see /ps)\n", running)
 	}
 	if len(st.Warnings) > 0 {
-		fmt.Fprintf(&b, "  Warnings:    %d\n", len(st.Warnings))
+		fmt.Fprintf(&b, "  Warnings:        %d\n", len(st.Warnings))
 	}
 	return sendCommandOutput(ctx, strings.TrimRight(b.String(), "\n"))
 }

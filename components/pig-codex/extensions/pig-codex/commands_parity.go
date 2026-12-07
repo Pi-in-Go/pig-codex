@@ -231,7 +231,7 @@ func (s *codexRuntime) cmdCd(ctx sdk.Context, args string) error {
 
 func (s *codexRuntime) cmdPwd(ctx sdk.Context) error {
 	_, _, cwd := s.policyAndRoot(ctx)
-	return sendCommandOutput(ctx, cwd)
+	return sendCommandOutput(ctx, "Current working directory: "+cwd)
 }
 
 func (s *codexRuntime) cmdTheme(ctx sdk.Context, args string) error {

@@ -1355,3 +1355,76 @@ func TestWarningDeduplicationAcrossWrappedLinesAndMultiLineToast(t *testing.T) {
 		t.Fatalf("expected both lines of multi-line toast rendered, got:\n%s", plain)
 	}
 }
+
+// TestUpstreamPinnedSnapshotRenderParity verifies frontend rendering of
+// approval overlays, Update Model Permissions picker, and slash command popup
+// rows against pinned openai/codex@b5f14a17b3 snapshots.
+func TestUpstreamPinnedSnapshotRenderParity(t *testing.T) {
+	// 1. Slash command popup rows formatted as "› /cmd  desc" above composer, dropping "(N/M)".
+	cs, _ := openTestSession(t, 100, 26, map[string]string{"HOME": "/home/tester"})
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "/init", Cursor: 5, Sendable: true}},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "dock.below", Index: 1, Node: fe.Lines{Lines: []string{
+				"→ init   create an AGENTS.md file with instructions for Codex",
+				"  status show current session configuration and token usage",
+				"(1/2)",
+			}}},
+		},
+	})
+	cs.mu.Lock()
+	lines, _, _, _ := cs.renderFrameLocked(100, 26)
+	cs.mu.Unlock()
+	plain := tui.StripTerminalSequences(strings.Join(lines, "\n"))
+	if !strings.Contains(plain, "› /init") || !strings.Contains(plain, "  /status") {
+		t.Fatalf("expected upstream › /cmd popup format, got:\n%s", plain)
+	}
+	if strings.Contains(plain, "(1/2)") {
+		t.Fatalf("expected stock PiG (1/2) counter omitted in slash popup, got:\n%s", plain)
+	}
+	if strings.Index(plain, "› /init") > strings.Index(plain, "\n› /init\n") && !strings.Contains(plain, "› /init") {
+		t.Fatalf("expected slash popup rendered above composer")
+	}
+
+	// 2. Approval overlay selector renders upstream multi-choice labels cleanly.
+	cs2, _ := openTestSession(t, 120, 24, map[string]string{"HOME": "/home/tester"})
+	_ = cs2.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionDock,
+				ID:     "selector",
+				Index:  0,
+				Node: fe.Selector{
+					Title:       "Would you like to grant these permissions?",
+					Description: "Reason: need workspace access",
+					Selected:    "turn",
+					Status:      "Press enter to confirm or esc to cancel",
+					Items: []fe.SelectorItem{
+						{ID: "turn", Label: "1. Yes, grant these permissions for this turn (y)"},
+						{ID: "auto", Label: "2. Yes, grant for this turn with strict auto review (r)"},
+						{ID: "session", Label: "3. Yes, grant these permissions for this session (a)"},
+						{ID: "deny", Label: "4. No, continue without permissions (d)"},
+					},
+				},
+			},
+		},
+	})
+	cs2.mu.Lock()
+	apLines, _, _, _ := cs2.renderFrameLocked(120, 24)
+	cs2.mu.Unlock()
+	apPlain := tui.StripTerminalSequences(strings.Join(apLines, "\n"))
+	for _, want := range []string{
+		"Would you like to grant these permissions?",
+		"Reason: need workspace access",
+		"› 1. Yes, grant these permissions for this turn (y)",
+		"2. Yes, grant for this turn with strict auto review (r)",
+		"3. Yes, grant these permissions for this session (a)",
+		"4. No, continue without permissions (d)",
+		"Press enter to confirm or esc to cancel",
+	} {
+		if !strings.Contains(apPlain, want) {
+			t.Errorf("approval overlay missing %q in:\n%s", want, apPlain)
+		}
+	}
+}

@@ -395,18 +395,18 @@ func TestSlashCommandsUpstreamOrderAndParityCommands(t *testing.T) {
 
 	// /pwd and /cwd
 	h.sendRequest("cmd-pwd", map[string]any{"method": "command", "tool": "pwd", "args": ""})
-	if got := strings.TrimSpace(h.lastOutput()); got != ws {
-		t.Fatalf("expected /pwd=%q, got %q", ws, got)
+	if got := strings.TrimSpace(h.lastOutput()); got != "Current working directory: "+ws {
+		t.Fatalf("expected /pwd=%q, got %q", "Current working directory: "+ws, got)
 	}
 	h.sendRequest("cmd-cd", map[string]any{"method": "command", "tool": "cd", "args": "sub"})
 	h.sendRequest("cmd-cwd", map[string]any{"method": "command", "tool": "cwd", "args": ""})
-	if got := strings.TrimSpace(h.lastOutput()); got != subDir {
-		t.Fatalf("expected /cwd=%q after /cd sub, got %q", subDir, got)
+	if got := strings.TrimSpace(h.lastOutput()); got != "Current working directory: "+subDir {
+		t.Fatalf("expected /cwd=%q after /cd sub, got %q", "Current working directory: "+subDir, got)
 	}
 
 	// /clean alias for /stop
 	h.sendRequest("cmd-clean", map[string]any{"method": "command", "tool": "clean", "args": ""})
-	if !strings.Contains(h.lastOutput(), "No running exec_command sessions") {
+	if !strings.Contains(h.lastOutput(), "Stopping all background terminals.") {
 		t.Fatalf("unexpected /clean output: %q", h.lastOutput())
 	}
 
