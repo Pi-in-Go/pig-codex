@@ -1152,64 +1152,200 @@ func TestExecSessionApprovalKeyScoping(t *testing.T) {
 	}
 }
 
-// TestUpstreamSafetyAndPolicyCorpus runs upstream's dangerous-command and
-// sandbox/approval policy corpus from codex-rs/shell-command/src/command_safety/is_dangerous_command.rs
-// and codex-rs/core/src/safety.rs through EvaluateShellCommand and EvaluateToolCall.
+// TestUpstreamSafetyAndPolicyCorpus runs upstream's dangerous-command corpus from
+// codex-rs/shell-command/src/command_safety/is_dangerous_command.rs, quoting/wrapper
+// spellings, and the safe/read-only auto-approve table through IsDangerousCommand,
+// IsReadOnlyCommand, and EvaluateShellCommand.
 func TestUpstreamSafetyAndPolicyCorpus(t *testing.T) {
-	// Upstream forced-rm dangerous corpus (must be flagged Dangerous and prompted under on-request/workspace-write, denied under read-only).
-	dangerousCases := []string{
-		"rm -rf /",
-		"rm -f /",
-		"/bin/rm -fr /tmp/example",
-		"rm -r -f /tmp/example",
-		"rm --force /tmp/example",
-		"rm /tmp/example -f",
-		"sudo rm -rf /tmp/example",
-		"env TARGET=/tmp/example rm -rf /tmp/example",
-		"printf x | rm -rf /tmp/example",
-		"if test -d /tmp/example; then rm --force /tmp/example; fi",
-		`rm -rf "$TARGET" >/dev/null`,
-		`for target in /tmp/a /tmp/b; do rm -r -f "$target"; done`,
-		`echo "$(rm -rf /tmp/example)"`,
-		`bash -c 'rm -rf /tmp/example'`,
-		`trap 'rm -rf /tmp/example' EXIT`,
+	// 1. Upstream dangerous corpus (29 cases: 15 upstream is_dangerous_command.rs + 7 wrapper/destructive + 7 non-forced/quoted false).
+	dangerousCases := []struct {
+		cmd  string
+		want bool
+	}{
+		// Upstream is_dangerous_command.rs: forced rm & wrappers (15 true)
+		{"rm -rf /", true},
+		{"rm -f /", true},
+		{"/bin/rm -fr /tmp/example", true},
+		{"rm -r -f /tmp/example", true},
+		{"rm --force /tmp/example", true},
+		{"rm /tmp/example -f", true},
+		{"sudo rm -rf /tmp/example", true},
+		{"env TARGET=/tmp/example rm -rf /tmp/example", true},
+		{"printf x | rm -rf /tmp/example", true},
+		{"if test -d /tmp/example; then rm --force /tmp/example; fi", true},
+		{`rm -rf "$TARGET" >/dev/null`, true},
+		{`for target in /tmp/a /tmp/b; do rm -r -f "$target"; done`, true},
+		{`echo "$(rm -rf /tmp/example)"`, true},
+		{`bash -c 'rm -rf /tmp/example'`, true},
+		{`trap 'rm -rf /tmp/example' EXIT`, true},
+		// Wrapper/quoting/destructive spellings that regexes miss
+		{`\rm -rf /tmp/example`, true},
+		{`command rm -f /tmp/example`, true},
+		{`xargs rm -f`, true},
+		{`find . -delete`, true},
+		{`find . -exec rm -rf {} +`, true},
+		{`git clean -fdx`, true},
+		{`env env env env env env env env env rm -rf /tmp/example`, true},
+		// Upstream is_dangerous_command.rs: non-forced or quoted literal strings (7 false)
+		{"rm -r /tmp/example", false},
+		{"rm -- -f", false},
+		{"bash -lc \"echo 'rm -rf /tmp/example'\"", false},
+		{"echo 'rm -rf /tmp/example'", false},
+		{"cmd=rm; $cmd -rf /tmp/example", false},
+		{"env TARGET=/tmp/example rm -r /tmp/example", false},
+		{"trap 'echo rm -rf /tmp/example' EXIT", false},
 	}
-	for _, cmd := range dangerousCases {
-		v := EvaluateShellCommand(ApprovalOnRequest, SandboxWorkspaceWrite, cmd)
-		if !v.Dangerous || v.Decision != DecisionPrompt {
-			t.Errorf("dangerous case %q under on-request/workspace-write: want Dangerous+Prompt, got %+v", cmd, v)
+	for _, tc := range dangerousCases {
+		got, reason := IsDangerousCommand(tc.cmd)
+		if got != tc.want {
+			t.Errorf("IsDangerousCommand(%q) = (%v, %q), want %v", tc.cmd, got, reason, tc.want)
 		}
-		vRO := EvaluateShellCommand(ApprovalOnRequest, SandboxReadOnly, cmd)
-		if vRO.Decision != DecisionDeny {
-			t.Errorf("dangerous case %q under read-only: want Deny, got %+v", cmd, vRO)
+		if tc.want {
+			v := EvaluateShellCommand(ApprovalOnRequest, SandboxWorkspaceWrite, tc.cmd)
+			if v.Decision != DecisionPrompt {
+				t.Errorf("EvaluateShellCommand(on-request, workspace-write, %q) = %+v, want DecisionPrompt", tc.cmd, v)
+			}
+			vRO := EvaluateShellCommand(ApprovalOnRequest, SandboxReadOnly, tc.cmd)
+			if vRO.Decision != DecisionDeny {
+				t.Errorf("EvaluateShellCommand(on-request, read-only, %q) = %+v, want DecisionDeny", tc.cmd, vRO)
+			}
 		}
 	}
 
-	// Non-forced rm is NOT flagged Dangerous (still mutating -> allowed in workspace-write, denied in read-only).
-	nonForcedRm := []string{
-		"rm -r /tmp/example",
-		"env TARGET=/tmp/example rm -r /tmp/example",
+	// 2. Safe / read-only auto-approve table (30 cases: 13 safe + 17 unsafe flags/mutations).
+	safeCases := []struct {
+		cmd  string
+		want bool
+	}{
+		// Safe read-only commands
+		{"ls -la", true},
+		{"pwd", true},
+		{"cat README.md", true},
+		{"head -n 20 main.go", true},
+		{"rg foo src/", true},
+		{"fd main", true},
+		{"find . -name '*.go'", true},
+		{"sed -n '1,10p' README.md", true},
+		{"git status", true},
+		{"git diff", true},
+		{"git log -n 5", true},
+		{"git branch -a", true},
+		{"git -C /tmp status", true},
+		// Unsafe flags on otherwise-safe programs
+		{"rg --pre=sh pattern file", false},
+		{"rg --pre sh pattern file", false},
+		{"rg --pre{=,=sh} pattern file", false},
+		{"fd -x rm {}", false},
+		{"fd --exec rm {}", false},
+		{"find . -delete", false},
+		{"find . -exec rm {} +", false},
+		{"find . -execdir sh -c true {} +", false},
+		{"sed -i 's/a/b/' file.txt", false},
+		{"sed --in-place 's/a/b/' file.txt", false},
+		{"git -c core.pager=sh log", false},
+		{"git branch -D feat", false},
+		{"git branch new-branch", false},
+		{"git checkout main", false},
+		{"echo hi > out.txt", false},
+		{"ls && rm -f a", false},
+		{"truncate -s 0 file.txt", false},
 	}
-	for _, cmd := range nonForcedRm {
-		v := EvaluateShellCommand(ApprovalOnRequest, SandboxWorkspaceWrite, cmd)
-		if v.Dangerous {
-			t.Errorf("non-forced rm %q should not be flagged Dangerous, got %+v", cmd, v)
+	for _, tc := range safeCases {
+		got := IsReadOnlyCommand(tc.cmd)
+		if got != tc.want {
+			t.Errorf("IsReadOnlyCommand(%q) = %v, want %v", tc.cmd, got, tc.want)
 		}
+		v := EvaluateShellCommand(ApprovalUntrusted, SandboxWorkspaceWrite, tc.cmd)
+		wantDec := DecisionPrompt
+		if tc.want {
+			wantDec = DecisionAllow
+		}
+		if v.Decision != wantDec {
+			t.Errorf("EvaluateShellCommand(untrusted, workspace-write, %q) = %+v, want %s", tc.cmd, v, wantDec)
+		}
+	}
+}
+
+// TestCodexHomeReadOnlyDuringApprovals verifies that running exec prefix-rule
+// approvals and config saves with CODEX_HOME pointed at a temp directory NEVER
+// creates or modifies any file under CODEX_HOME.
+func TestCodexHomeReadOnlyDuringApprovals(t *testing.T) {
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(filepath.Join(codexHome, "rules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origRule := "prefix_rule(pattern=[\"git\", \"status\"], decision=\"allow\")\n"
+	if err := os.WriteFile(filepath.Join(codexHome, "rules", "default.rules"), []byte(origRule), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origCfg := "approval_policy = \"untrusted\"\n"
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(origCfg), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	// Read-only commands allowed under read-only + on-request.
-	for _, cmd := range []string{"ls -la", "git status", "git diff", "git log -n 5", "git branch -a", "rg foo"} {
-		v := EvaluateShellCommand(ApprovalOnRequest, SandboxReadOnly, cmd)
-		if v.Decision != DecisionAllow || v.Mutating {
-			t.Errorf("read-only cmd %q: want Allow+!Mutating, got %+v", cmd, v)
+	snapshotTree := func(root string) map[string]string {
+		out := map[string]string{}
+		_ = filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(root, p)
+			if info.IsDir() {
+				out[rel] = "<dir>"
+			} else {
+				raw, _ := os.ReadFile(p)
+				out[rel] = string(raw)
+			}
+			return nil
+		})
+		return out
+	}
+	before := snapshotTree(codexHome)
+
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("PIG_CODING_AGENT_DIR", filepath.Join(home, ".pig", "agent"))
+	ws := t.TempDir()
+	h, cleanup := startExtensionHarness(t, ws)
+	defer cleanup()
+
+	h.sendRequest("ev-start-ro", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventSessionStart,
+		"handler_id": h.handlers[sdk.EventSessionStart],
+		"args":       map[string]any{},
+	})
+	// Trigger prefix-rule persistence via EventToolCall under untrusted policy.
+	h.mu.Lock()
+	h.selectQueue = []any{"2. " + ApprovalPrefixOptionLabel([]string{"cargo", "test"}) + " (p)"}
+	h.mu.Unlock()
+	_ = h.sendRequest("ev-prefix-save", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": h.handlers[sdk.EventToolCall],
+		"args": map[string]any{
+			"toolName": "exec_command",
+			"input":    map[string]any{"cmd": "cargo test --all", "prefix_rule": []any{"cargo", "test"}},
+		},
+	})
+	// Also mutate settings via /effort and /permissions.
+	h.sendRequest("cmd-eff", map[string]any{"method": "command", "tool": "effort", "args": "high"})
+	h.sendRequest("cmd-perm", map[string]any{"method": "command", "tool": "permissions", "args": "full-auto"})
+
+	after := snapshotTree(codexHome)
+	if len(before) != len(after) {
+		t.Fatalf("CODEX_HOME entry count changed: before=%v after=%v", before, after)
+	}
+	for k, v := range before {
+		if after[k] != v {
+			t.Fatalf("CODEX_HOME entry %q mutated: before=%q after=%q", k, v, after[k])
 		}
 	}
-
-	// Mutating git branch / find -delete / redirections MUST NOT be classified read-only.
-	for _, cmd := range []string{"git branch -D feat", "git branch new-branch", "find . -delete", "find . -exec rm {} +", "echo hi > out.txt"} {
-		v := EvaluateShellCommand(ApprovalOnRequest, SandboxReadOnly, cmd)
-		if v.Decision != DecisionDeny {
-			t.Errorf("mutating cmd %q under read-only: want Deny, got %+v", cmd, v)
-		}
+	// Verify the new prefix rule WAS written to Pig's own rules file.
+	pigRules := DefaultPigRulesPath(ResolvePigConfigPath(home))
+	rawPig, err := os.ReadFile(pigRules)
+	if err != nil || !strings.Contains(string(rawPig), `prefix_rule(pattern=["cargo", "test"], decision="allow")`) {
+		t.Fatalf("expected Pig rules file %s to contain persisted cargo test rule, err=%v content=%q", pigRules, err, string(rawPig))
 	}
 }

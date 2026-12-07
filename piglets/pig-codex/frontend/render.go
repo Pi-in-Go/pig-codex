@@ -1456,7 +1456,7 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 		editor = &fe.Editor{Placeholder: "Ask PiG-Codex to do anything", Sendable: true}
 	}
 
-	isApprovalModal := selector != nil && isCodexApprovalSelector(*selector)
+	isApprovalModal := selector != nil && (isCodexApprovalSelector(*selector) || isCodexBorderlessPicker(*selector))
 	composerHasText := editor != nil && editor.Text != ""
 	composerShellMode := editor != nil && strings.HasPrefix(editor.Text, "!")
 	composerPopupOpen := editor != nil && (editor.Autocomplete != nil && len(editor.Autocomplete.Items) > 0 || (strings.HasPrefix(editor.Text, "/") && len(dockBelow) > 0) || (strings.Contains(editor.Text, "@") && len(dockBelow) > 0))
@@ -2117,6 +2117,10 @@ func isCodexApprovalSelector(sel fe.Selector) bool {
 		strings.HasPrefix(t, "Do you want to approve network access")
 }
 
+func isCodexBorderlessPicker(sel fe.Selector) bool {
+	t := strings.TrimSpace(sel.Title)
+	return t == "Skills" || strings.HasPrefix(t, "Skills\n")
+}
 func (s *codexSession) renderApprovalSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
 	pal := s.paletteLocked()
 	titleLines := strings.Split(strings.TrimSpace(sel.Title), "\n")
@@ -2169,7 +2173,11 @@ func (s *codexSession) renderApprovalSelectorLocked(sel fe.Selector, cols, maxRo
 	out = append(out, "")
 	hint := sel.Status
 	if strings.TrimSpace(hint) == "" {
-		hint = "Press enter to confirm or esc to cancel"
+		if isCodexBorderlessPicker(sel) {
+			hint = "enter select · esc back"
+		} else {
+			hint = "Press enter to confirm or esc to cancel"
+		}
 	}
 	out = append(out, clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, hint), cols))
 
@@ -2183,7 +2191,7 @@ func (s *codexSession) renderSelectorLocked(sel fe.Selector, cols, maxRows int) 
 	if maxRows < 3 {
 		maxRows = 3
 	}
-	if isCodexApprovalSelector(sel) {
+	if isCodexApprovalSelector(sel) || isCodexBorderlessPicker(sel) {
 		return s.renderApprovalSelectorLocked(sel, cols, maxRows)
 	}
 	title := strings.TrimSpace(sel.Title)

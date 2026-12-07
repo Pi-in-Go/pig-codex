@@ -2,7 +2,6 @@ package pigcodex
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/MichaelKinsy/PiG/extensions/sdk"
@@ -26,38 +25,499 @@ type PolicyVerdict struct {
 	Mutating  bool           `json:"mutating,omitempty"`
 }
 
-var dangerousPatterns = []*regexp.Regexp{
-	// Forced rm (matching upstream codex-rs/shell-command/src/command_safety/is_dangerous_command.rs):
-	// any rm (including /bin/rm, sudo rm, env ... rm, nested in shell syntax) with -f / --force / -rf / -fr / -r -f.
-	regexp.MustCompile(`(?i)(?:^|[\s|;&` + "`" + `($'"{\n])(?:/[^\s'"]*/)?rm\s+(?:[^|;&\n]*\s)?(?:-[a-z]*f[a-z]*|--force)\b`),
-	regexp.MustCompile(`(?i)\bmkfs(\.[a-z0-9]+)?\b`),
-	regexp.MustCompile(`(?i)\bdd\s+.*\bof=/dev/`),
-	regexp.MustCompile(`(?i)\b(curl|wget)\b[^|]*\|\s*(sh|bash|zsh|dash)\b`),
-	regexp.MustCompile(`(?i):\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:`),
-	regexp.MustCompile(`(?i)(?:^|&&|\|\||;|\|)\s*(?:sudo\s+)?(shutdown|reboot|halt|poweroff)\b`),
-	regexp.MustCompile(`(?i)\bchmod\s+-R\s+777\s+/`),
-	regexp.MustCompile(`(?i)\bchown\s+-R\b.*\s+/`),
-	regexp.MustCompile(`(?i)\bgit\s+push\b.*(--force|-f)\b`),
-	regexp.MustCompile(`(?i)\bgit\s+reset\s+--hard\b`),
-	regexp.MustCompile(`(?i)>\s*/dev/(sd[a-z]|nvme|disk)`),
+const maxDangerousWrapperDepth = 8
+
+// splitShellSegments parses a POSIX shell command string into independent
+// command argv slices split at unquoted control operators (|, ||, &&, ;, &,
+// newlines, subshells, and `$(...)` / backtick command substitutions).
+// Quoted strings preserve their literal content and are NOT split on operators,
+// so `echo 'rm -rf /'` yields [["echo", "rm -rf /"]] rather than matching `rm`.
+// Backslash-escaped executable names (`\rm`) are unescaped to `rm`.
+func splitShellSegments(cmd string) (segments [][]string, hasRedirectToDev bool) {
+	var (
+		curSeg   []string
+		curWord  strings.Builder
+		inWord   bool
+		inSingle bool
+		inDouble bool
+	)
+	flushWord := func() {
+		if inWord {
+			curSeg = append(curSeg, curWord.String())
+			curWord.Reset()
+			inWord = false
+		}
+	}
+	flushSeg := func() {
+		flushWord()
+		if len(curSeg) > 0 {
+			segments = append(segments, curSeg)
+			curSeg = nil
+		}
+	}
+
+	n := len(cmd)
+	for i := 0; i < n; i++ {
+		ch := cmd[i]
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+			} else {
+				curWord.WriteByte(ch)
+				inWord = true
+			}
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < n {
+				next := cmd[i+1]
+				if next == '"' || next == '\\' || next == '$' || next == '`' {
+					curWord.WriteByte(next)
+					inWord = true
+					i++
+					continue
+				}
+			}
+			if ch == '$' && i+1 < n && cmd[i+1] == '(' {
+				// Extract $(...) command substitution as its own nested segment.
+				if end := findMatchingParen(cmd, i+2); end > i+2 {
+					inner, innerDev := splitShellSegments(cmd[i+2 : end])
+					segments = append(segments, inner...)
+					if innerDev {
+						hasRedirectToDev = true
+					}
+					curWord.WriteString(cmd[i : end+1])
+					inWord = true
+					i = end
+					continue
+				}
+			}
+			if ch == '"' {
+				inDouble = false
+			} else {
+				curWord.WriteByte(ch)
+				inWord = true
+			}
+			continue
+		}
+
+		switch ch {
+		case '\'':
+			inSingle = true
+			inWord = true
+		case '"':
+			inDouble = true
+			inWord = true
+		case '\\':
+			if i+1 < n {
+				curWord.WriteByte(cmd[i+1])
+				inWord = true
+				i++
+			}
+		case ' ', '\t':
+			flushWord()
+		case '\n', '\r', ';':
+			flushSeg()
+		case '|':
+			flushSeg()
+			if i+1 < n && cmd[i+1] == '|' {
+				i++
+			}
+		case '&':
+			flushSeg()
+			if i+1 < n && cmd[i+1] == '&' {
+				i++
+			}
+		case '(', ')', '{', '}':
+			flushSeg()
+		case '$':
+			if i+1 < n && cmd[i+1] == '(' {
+				if end := findMatchingParen(cmd, i+2); end > i+2 {
+					inner, innerDev := splitShellSegments(cmd[i+2 : end])
+					segments = append(segments, inner...)
+					if innerDev {
+						hasRedirectToDev = true
+					}
+					i = end
+					continue
+				}
+			}
+			curWord.WriteByte(ch)
+			inWord = true
+		case '`':
+			if end := strings.IndexByte(cmd[i+1:], '`'); end >= 0 {
+				inner, innerDev := splitShellSegments(cmd[i+1 : i+1+end])
+				segments = append(segments, inner...)
+				if innerDev {
+					hasRedirectToDev = true
+				}
+				i = i + 1 + end
+				continue
+			}
+			curWord.WriteByte(ch)
+			inWord = true
+		case '>':
+			flushWord()
+			j := i + 1
+			if j < n && cmd[j] == '>' {
+				j++
+			}
+			for j < n && (cmd[j] == ' ' || cmd[j] == '\t') {
+				j++
+			}
+			rest := strings.ToLower(cmd[j:])
+			if strings.HasPrefix(rest, "/dev/sd") || strings.HasPrefix(rest, "/dev/nvme") || strings.HasPrefix(rest, "/dev/disk") {
+				hasRedirectToDev = true
+			}
+			// Skip the redirect target word so it does not pollute argv.
+			for j < n && cmd[j] != ' ' && cmd[j] != '\t' && cmd[j] != ';' && cmd[j] != '|' && cmd[j] != '&' && cmd[j] != '\n' {
+				j++
+			}
+			i = j - 1
+		default:
+			curWord.WriteByte(ch)
+			inWord = true
+		}
+	}
+	flushSeg()
+	return segments, hasRedirectToDev
 }
 
-// IsDangerousCommand reports whether a shell command matches known destructive
-// or remote-code-execution patterns and returns the matched reason.
-func IsDangerousCommand(cmd string) (bool, string) {
-	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" {
+func findMatchingParen(s string, start int) int {
+	depth := 1
+	inS, inD := false, false
+	for i := start; i < len(s); i++ {
+		ch := s[i]
+		if inS {
+			if ch == '\'' {
+				inS = false
+			}
+			continue
+		}
+		if inD {
+			if ch == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if ch == '"' {
+				inD = false
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inS = true
+		case '"':
+			inD = true
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// stripShellControlKeywords strips leading shell control-flow keywords (then, do, else, elif, if, while, until)
+// and leading FOO=bar variable assignments from a parsed command segment.
+func stripLeadingShellKeywordsAndEnv(argv []string) []string {
+	i := 0
+	for i < len(argv) {
+		tok := argv[i]
+		switch tok {
+		case "if", "then", "else", "elif", "do", "while", "until", "!", "time", "nohup":
+			i++
+			continue
+		case "for":
+			// `for x in ...` header is not an executable; skip until next segment.
+			return nil
+		case "fi", "done", "esac", "in":
+			i++
+			continue
+		}
+		if eq := strings.IndexByte(tok, '='); eq > 0 && !strings.HasPrefix(tok, "-") && isValidShellIdent(tok[:eq]) {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(argv) {
+		return nil
+	}
+	return argv[i:]
+}
+
+func isValidShellIdent(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if i == 0 && c >= '0' && c <= '9' {
+			return false
+		}
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+func execBaseName(raw string) string {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return ""
+	}
+	// Handle both POSIX '/' and Windows '\' separators.
+	if idx := strings.LastIndexAny(name, `/\`); idx >= 0 {
+		name = name[idx+1:]
+	}
+	return name
+}
+
+func rmArgsIncludeForce(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if arg == "--force" {
+			return true
+		}
+		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'f') {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyDangerousArgv mirrors codex-rs/shell-command/src/command_safety/is_dangerous_command.rs
+// plus Codex's destructive/system-level command guards over parsed argv tokens.
+func classifyDangerousArgv(argv []string, depth int) (bool, string) {
+	if depth > maxDangerousWrapperDepth {
+		return true, "dangerous command wrapper depth exceeded"
+	}
+	argv = stripLeadingShellKeywordsAndEnv(argv)
+	if len(argv) == 0 {
 		return false, ""
 	}
-	for _, pat := range dangerousPatterns {
-		if m := pat.FindString(trimmed); m != "" {
-			return true, fmt.Sprintf("dangerous command pattern detected (%q)", m)
+	cmd0 := execBaseName(argv[0])
+	lower0 := strings.ToLower(cmd0)
+	args := argv[1:]
+
+	switch lower0 {
+	case "rm":
+		if rmArgsIncludeForce(args) {
+			return true, "forced rm command detected"
+		}
+	case "sudo":
+		// Skip sudo flags before checking wrapped command.
+		idx := 0
+		for idx < len(args) && strings.HasPrefix(args[idx], "-") {
+			if args[idx] == "--" {
+				idx++
+				break
+			}
+			if args[idx] == "-u" || args[idx] == "-g" || args[idx] == "-p" || args[idx] == "-C" {
+				idx += 2
+				continue
+			}
+			idx++
+		}
+		return classifyDangerousArgv(args[idx:], depth+1)
+	case "command", "builtin", "exec":
+		idx := 0
+		for idx < len(args) && strings.HasPrefix(args[idx], "-") {
+			if args[idx] == "--" {
+				idx++
+				break
+			}
+			idx++
+		}
+		return classifyDangerousArgv(args[idx:], depth+1)
+	case "env":
+		idx := 0
+		for idx < len(args) {
+			a := args[idx]
+			if a == "--" {
+				idx++
+				break
+			}
+			if a == "-i" || a == "--ignore-environment" || (strings.Contains(a, "=") && !strings.HasPrefix(a, "-")) {
+				idx++
+				continue
+			}
+			break
+		}
+		return classifyDangerousArgv(args[idx:], depth+1)
+	case "xargs":
+		idx := 0
+		for idx < len(args) && strings.HasPrefix(args[idx], "-") {
+			a := args[idx]
+			if a == "--" {
+				idx++
+				break
+			}
+			if a == "-I" || a == "-L" || a == "-n" || a == "-P" || a == "-d" || a == "-E" || a == "-s" {
+				idx += 2
+				continue
+			}
+			idx++
+		}
+		return classifyDangerousArgv(args[idx:], depth+1)
+	case "sh", "bash", "zsh", "dash":
+		// Extract script from `-c` / `-lc` / `-ic` and inspect recursively.
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "-c" || args[i] == "-lc" || args[i] == "-ic" {
+				return isDangerousScriptWithDepth(args[i+1], depth+1)
+			}
+		}
+	case "trap":
+		idx := 0
+		if idx < len(args) && args[idx] == "--" {
+			idx++
+		}
+		if idx < len(args) && !strings.HasPrefix(args[idx], "-") {
+			return isDangerousScriptWithDepth(args[idx], depth+1)
+		}
+	case "find":
+		for i, a := range args {
+			if a == "-delete" {
+				return true, "destructive find -delete detected"
+			}
+			if (a == "-exec" || a == "-execdir" || a == "-ok" || a == "-okdir") && i+1 < len(args) {
+				if ok, reason := classifyDangerousArgv(args[i+1:], depth+1); ok {
+					return true, reason
+				}
+			}
+		}
+	case "git":
+		if len(args) > 0 {
+			subIdx := skipGitGlobalFlags(args)
+			if subIdx < len(args) {
+				sub := args[subIdx]
+				subArgs := args[subIdx+1:]
+				switch sub {
+				case "push":
+					for _, a := range subArgs {
+						if a == "--force" || a == "-f" || a == "--force-with-lease" {
+							return true, "dangerous git push --force detected"
+						}
+					}
+				case "reset":
+					for _, a := range subArgs {
+						if a == "--hard" {
+							return true, "dangerous git reset --hard detected"
+						}
+					}
+				case "clean":
+					for _, a := range subArgs {
+						if a == "--force" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'f')) {
+							return true, "dangerous git clean -f detected"
+						}
+					}
+				}
+			}
+		}
+	case "shutdown", "reboot", "halt", "poweroff":
+		return true, fmt.Sprintf("dangerous system power command %q detected", lower0)
+	case "dd":
+		for _, a := range args {
+			if strings.HasPrefix(strings.ToLower(a), "of=/dev/") {
+				return true, "dangerous dd write to /dev/ detected"
+			}
+		}
+	case "chmod":
+		hasR, has777, hasRoot := false, false, false
+		for _, a := range args {
+			if a == "-R" || a == "--recursive" {
+				hasR = true
+			} else if a == "777" {
+				has777 = true
+			} else if a == "/" {
+				hasRoot = true
+			}
+		}
+		if hasR && has777 && hasRoot {
+			return true, "dangerous chmod -R 777 / detected"
+		}
+	case "chown":
+		hasR, hasRoot := false, false
+		for _, a := range args {
+			if a == "-R" || a == "--recursive" {
+				hasR = true
+			} else if a == "/" {
+				hasRoot = true
+			}
+		}
+		if hasR && hasRoot {
+			return true, "dangerous chown -R on / detected"
+		}
+	default:
+		if strings.HasPrefix(lower0, "mkfs") {
+			return true, fmt.Sprintf("dangerous filesystem format command %q detected", lower0)
 		}
 	}
 	return false, ""
 }
 
-// IsReadOnlyCommand heuristically checks whether a shell command is strictly read-only.
+func isDangerousScriptWithDepth(cmd string, depth int) (bool, string) {
+	if depth > maxDangerousWrapperDepth {
+		return true, "dangerous command wrapper depth exceeded"
+	}
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false, ""
+	}
+	// Check fork bomb literal.
+	compact := strings.ReplaceAll(trimmed, " ", "")
+	if strings.Contains(compact, ":(){:|:&};:") {
+		return true, "dangerous fork bomb detected"
+	}
+	segments, hasDevRedir := splitShellSegments(trimmed)
+	if hasDevRedir {
+		return true, "dangerous redirection to raw block device detected"
+	}
+	// Check curl/wget piped into a shell (segments[i] is curl/wget and segments[i+1] is sh/bash/zsh/dash).
+	for i := 0; i+1 < len(segments); i++ {
+		s0 := stripLeadingShellKeywordsAndEnv(segments[i])
+		s1 := stripLeadingShellKeywordsAndEnv(segments[i+1])
+		if len(s0) > 0 && len(s1) > 0 {
+			c0 := strings.ToLower(execBaseName(s0[0]))
+			c1 := strings.ToLower(execBaseName(s1[0]))
+			if (c0 == "curl" || c0 == "wget") && (c1 == "sh" || c1 == "bash" || c1 == "zsh" || c1 == "dash") {
+				return true, fmt.Sprintf("dangerous %s | %s remote execution detected", c0, c1)
+			}
+		}
+	}
+	for _, seg := range segments {
+		if ok, reason := classifyDangerousArgv(seg, depth); ok {
+			return true, reason
+		}
+	}
+	return false, ""
+}
+
+// IsDangerousCommand reports whether a shell command matches known destructive
+// or remote-code-execution rules using structured shell tokenization.
+func IsDangerousCommand(cmd string) (bool, string) {
+	return isDangerousScriptWithDepth(cmd, 0)
+}
+
+func skipGitGlobalFlags(args []string) int {
+	idx := 0
+	for idx < len(args) && strings.HasPrefix(args[idx], "-") {
+		switch args[idx] {
+		case "-C", "--git-dir", "--work-tree", "-c", "--config-env", "--namespace", "--super-prefix":
+			idx += 2
+			continue
+		}
+		idx++
+	}
+	return idx
+}
+
+// IsReadOnlyCommand checks whether a shell command is strictly read-only
+// (safe to auto-approve under read-only / untrusted without prompting).
 func IsReadOnlyCommand(cmd string) bool {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
@@ -67,51 +527,77 @@ func IsReadOnlyCommand(cmd string) bool {
 	if strings.ContainsAny(trimmed, ">|;&`\n\r") || strings.Contains(trimmed, "$(") {
 		return false
 	}
-	fields := strings.Fields(trimmed)
+	segments, hasDevRedir := splitShellSegments(trimmed)
+	if hasDevRedir || len(segments) != 1 {
+		return false
+	}
+	fields := segments[0]
 	if len(fields) == 0 {
 		return true
 	}
-	head := fields[0]
+	head := execBaseName(fields[0])
+	args := fields[1:]
 	switch head {
-	case "ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "which", "echo", "printf", "printenv", "date", "uname", "id", "whoami", "rg", "grep", "find", "fd", "tree":
-		if head == "find" {
-			for _, f := range fields[1:] {
-				switch f {
-				case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls":
-					return false
-				}
+	case "ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "which", "echo", "printf", "printenv", "date", "uname", "id", "whoami", "grep", "tree":
+		return true
+	case "rg":
+		// rg --pre / --pre-glob / --search-zip can execute arbitrary commands.
+		for _, f := range args {
+			if f == "--pre" || strings.HasPrefix(f, "--pre=") || f == "--pre-glob" || strings.HasPrefix(f, "--pre-glob=") || strings.HasPrefix(f, "--pre{") {
+				return false
+			}
+		}
+		return true
+	case "fd":
+		// fd -x / -X / --exec / --exec-batch executes arbitrary commands.
+		for _, f := range args {
+			if f == "-x" || f == "-X" || f == "--exec" || f == "--exec-batch" || strings.HasPrefix(f, "--exec=") || strings.HasPrefix(f, "--exec-batch=") {
+				return false
+			}
+		}
+		return true
+	case "find":
+		for _, f := range args {
+			switch f {
+			case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls":
+				return false
+			}
+		}
+		return true
+	case "sed":
+		// sed is only read-only when NOT editing in-place (-i / --in-place) and not writing files.
+		for _, f := range args {
+			if f == "-i" || strings.HasPrefix(f, "-i") || f == "--in-place" || strings.HasPrefix(f, "--in-place=") {
+				return false
 			}
 		}
 		return true
 	case "git":
-		if len(fields) < 2 {
+		if len(args) == 0 {
 			return true
 		}
-		idx := 1
-		for idx < len(fields) && strings.HasPrefix(fields[idx], "-") {
-			if fields[idx] == "-C" || fields[idx] == "--git-dir" || fields[idx] == "--work-tree" || fields[idx] == "-c" {
-				idx += 2
-				continue
+		// Reject git -c / --config-env which can override core.fsmonitor/core.pager/diff.external.
+		for _, a := range args {
+			if a == "-c" || strings.HasPrefix(a, "-c") || a == "--config-env" || strings.HasPrefix(a, "--config-env=") {
+				return false
 			}
-			idx++
 		}
-		if idx >= len(fields) {
+		idx := skipGitGlobalFlags(args)
+		if idx >= len(args) {
 			return true
 		}
-		sub := fields[idx]
-		subArgs := fields[idx+1:]
+		sub := args[idx]
+		subArgs := args[idx+1:]
 		switch sub {
 		case "status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "grep":
 			return true
 		case "branch":
-			// Only allow read-only branch listing flags; reject mutations like -d/-D/-m/-M/-c/-C/--delete/--move/--copy.
 			for _, a := range subArgs {
 				switch a {
 				case "-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--copy", "--set-upstream-to", "--unset-upstream", "-u", "-f", "--force":
 					return false
 				}
 				if !strings.HasPrefix(a, "-") {
-					// Positional argument creates a branch.
 					return false
 				}
 			}
