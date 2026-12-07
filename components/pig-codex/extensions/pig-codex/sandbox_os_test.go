@@ -431,6 +431,8 @@ func TestClassifierWrapperUnwrappingAndForceWithLease(t *testing.T) {
 // (codex-rs/linux-sandbox/src/bwrap.rs:1130-1235) and host mountpoint cleanup
 // (codex-rs/linux-sandbox/src/linux_run_main.rs:912-1098).
 func TestBwrapMissingProtectedSubpathsAndCleanup(t *testing.T) {
+	regDir := filepath.Join(t.TempDir(), "registry")
+	useSyntheticMountRegistryRoot(t, regDir)
 	ws := t.TempDir()
 	normWS := normalizeSandboxPath(ws)
 
@@ -578,6 +580,7 @@ func TestBwrapMissingProtectedSubpathsAndCleanup(t *testing.T) {
 	if _, err := os.Lstat(nonEmptyDir); err != nil {
 		t.Errorf("non-empty dir must be preserved: %v", err)
 	}
+	assertRegistryHasNoMarkers(t, regDir)
 }
 
 // TestProtectedMetadataRootOnlyMatchesUpstream verifies that protected metadata
@@ -727,6 +730,7 @@ func TestUpstreamSandboxPolicyConstructionCorpus(t *testing.T) {
 	})
 
 	t.Run("bwrap_policy_construction", func(t *testing.T) {
+		useSyntheticMountRegistryRoot(t, filepath.Join(t.TempDir(), "registry"))
 		missingWS := filepath.Join(ws, "does-not-exist")
 		cases := []struct {
 			name        string
@@ -824,7 +828,8 @@ func TestSyntheticMountCrossProcessRegistry(t *testing.T) {
 	if filepath.Base(regRoot) != wantSuffix {
 		t.Fatalf("syntheticMountRegistryRoot() = %q, want suffix %q", regRoot, wantSuffix)
 	}
-
+	testRegDir := filepath.Join(t.TempDir(), "registry")
+	useSyntheticMountRegistryRoot(t, testRegDir)
 	// 1. Live peer PID (test's parent PID) blocks host removal; stale dead PID
 	//    marker is pruned and does not block removal.
 	dir1 := t.TempDir()
@@ -926,6 +931,7 @@ func TestSyntheticMountCrossProcessRegistry(t *testing.T) {
 	if _, err := os.Lstat(emptyDir3); !os.IsNotExist(err) {
 		t.Fatalf("emptyDir3 should be removed after last in-process owner exits")
 	}
+	assertRegistryHasNoMarkers(t, testRegDir)
 }
 
 func mustRegisterSyntheticMountTargets(t *testing.T, targets []SyntheticMountTarget) []SyntheticMountTargetRegistration {
@@ -943,6 +949,23 @@ func useSyntheticMountRegistryRoot(t *testing.T, root string) {
 	previous := syntheticMountRegistryRoot()
 	syntheticMountRegRoot = root
 	t.Cleanup(func() { syntheticMountRegRoot = previous })
+}
+
+func assertRegistryHasNoMarkers(t *testing.T, regDir string) {
+	t.Helper()
+	entries, err := os.ReadDir(regDir)
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("read registry dir %s: %v", regDir, err)
+	}
+	for _, e := range entries {
+		if e.Name() == "lock" {
+			continue
+		}
+		t.Errorf("leftover marker entry %q in registry %s", e.Name(), regDir)
+	}
 }
 
 func syntheticMountOwners(path string) int {
@@ -1135,6 +1158,7 @@ func TestUpstreamSandboxPolicyExtendedCorpus(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("symlink test skipped on windows")
 		}
+		useSyntheticMountRegistryRoot(t, filepath.Join(normalizeSandboxPath(t.TempDir()), "registry"))
 		realDir := filepath.Join(ws, "real-ws")
 		linkDir := filepath.Join(ws, "link-ws")
 		if err := os.MkdirAll(realDir, 0o755); err != nil {

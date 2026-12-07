@@ -1008,10 +1008,10 @@ func (s *codexRuntime) cmdReview(ctx sdk.Context, args string) error {
 
 	const (
 		uncommittedPrompt = "Review the current code changes (staged, unstaged, and untracked files) and provide prioritized findings."
-		presetBaseBranch  = "Review against a base branch"
-		presetUncommitted = "Review uncommitted changes"
-		presetCommit      = "Review a commit"
-		presetCustom      = "Custom review instructions"
+		presetBaseBranch  = "1. Review against a base branch  (PR Style)"
+		presetUncommitted = "2. Review uncommitted changes"
+		presetCommit      = "3. Review a commit"
+		presetCustom      = "4. Custom review instructions"
 	)
 
 	submit := func(prompt string) error {

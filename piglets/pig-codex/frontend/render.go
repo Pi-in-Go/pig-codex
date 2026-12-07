@@ -1633,9 +1633,21 @@ func filterDockLines(lines []string) []string {
 		if plain == "" || strings.Contains(plain, codexStatePrefix) {
 			continue
 		}
+		// Suppress PiG's stock bottom status bar when it leaks into dock.below
+		// alongside extension overlays (e.g., pig-mcp-adapter).
+		if isStockPigFooterLine(plain) {
+			continue
+		}
 		out = append(out, line)
 	}
 	return out
+}
+
+func isStockPigFooterLine(plain string) bool {
+	if strings.Contains(plain, "%/") && strings.Contains(plain, "(") && strings.Contains(plain, "•") {
+		return true
+	}
+	return false
 }
 
 // formatSlashPopupRows converts PiG's stock autocomplete popup rows into
@@ -2146,7 +2158,9 @@ func isCodexApprovalSelector(sel fe.Selector) bool {
 
 func isCodexBorderlessPicker(sel fe.Selector) bool {
 	t := strings.TrimSpace(sel.Title)
-	return t == "Skills" || strings.HasPrefix(t, "Skills\n")
+	return t == "Skills" || strings.HasPrefix(t, "Skills\n") ||
+		t == "Select a review preset" ||
+		t == "Update Model Permissions"
 }
 func (s *codexSession) renderApprovalSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
 	pal := s.paletteLocked()
@@ -2190,12 +2204,30 @@ func (s *codexSession) renderApprovalSelectorLocked(sel fe.Selector, cols, maxRo
 
 	for _, it := range sel.Items {
 		marker := "  "
-		label := s.style(pal.fgSubtle, it.Label)
+		style := pal.fgSubtle
 		if it.ID == sel.Selected {
 			marker = s.style(pal.fgAccent+ansiBold, "› ")
-			label = s.style(pal.fgPrimary+ansiBold, it.Label)
+			style = pal.fgPrimary + ansiBold
 		}
-		out = append(out, clampLineWidth(marker+label, cols))
+		// Wrap multi-column picker rows ("1. Label  Description") at the
+		// description column when wider than cols, matching upstream
+		// codex-rs/tui/src/bottom_pane/list_selection_view.rs.
+		if idx := strings.Index(it.Label, "  "); idx > 0 && isCodexBorderlessPicker(sel) && tui.VisibleWidth(marker+it.Label) > cols {
+			leftPart := it.Label[:idx]
+			descPart := strings.TrimSpace(it.Label[idx+2:])
+			indentCol := 2 + tui.VisibleWidth(leftPart) + 2
+			descAvail := max(10, cols-indentCol)
+			wrapped := tui.WrapTextWithAnsi(descPart, descAvail)
+			for wi, wl := range wrapped {
+				if wi == 0 {
+					out = append(out, clampLineWidth(marker+s.style(style, leftPart+"  "+wl), cols))
+				} else {
+					out = append(out, clampLineWidth(strings.Repeat(" ", indentCol)+s.style(pal.fgSubtle, wl), cols))
+				}
+			}
+			continue
+		}
+		out = append(out, clampLineWidth(marker+s.style(style, it.Label), cols))
 	}
 	out = append(out, "")
 	hint := sel.Status

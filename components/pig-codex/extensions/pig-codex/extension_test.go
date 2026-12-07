@@ -969,7 +969,7 @@ func TestNewCommandsAndToolsParity(t *testing.T) {
 		t.Fatalf("unexpected /review uncommitted prompt: %q", h.lastUserMessage())
 	}
 	h.mu.Lock()
-	h.selectQueue = []any{"Custom review instructions"}
+	h.selectQueue = []any{"4. Custom review instructions"}
 	h.inputQueue = []any{"Check race conditions"}
 	h.mu.Unlock()
 	h.sendRequest("cmd-review-pick", map[string]any{"method": "command", "tool": "review", "args": ""})
