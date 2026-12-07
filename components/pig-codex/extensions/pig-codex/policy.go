@@ -780,9 +780,8 @@ func EvaluateShellCommand(policy ApprovalPolicy, sandbox SandboxMode, cmd string
 	}
 
 	if dangerous {
-		if policy == ApprovalNever && sandbox == SandboxDangerFullAccess {
-			return PolicyVerdict{Decision: DecisionAllow, Dangerous: true, Mutating: true}
-		}
+		// Upstream exec_policy.rs:897-904 forbids dangerous commands under
+		// approval_policy = never regardless of sandbox mode (even danger-full-access).
 		if policy == ApprovalNever {
 			return PolicyVerdict{
 				Decision:  DecisionDeny,

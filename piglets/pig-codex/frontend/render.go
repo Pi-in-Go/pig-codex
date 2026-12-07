@@ -363,8 +363,9 @@ func (s *codexSession) renderMainPaneLocked(cols, rows int) (lines []string, cur
 		for i := 0; i < len(visible) && i < mainBudget; i++ {
 			mainView[i] = visible[i]
 		}
-		// Centered braille PiG symbol watermark in the empty vertical center on the startup screen.
-		if s.shouldShowWatermarkLocked() && s.scrollOffset == 0 {
+		// Centered braille PiG symbol watermark in the empty vertical center on the startup screen
+		// (suppressed when the split Command Center pane is open).
+		if s.shouldShowWatermarkLocked() && !s.agentsOpen && s.scrollOffset == 0 {
 			headerRows := len(allMain)
 			if stageW, stageH, topRow, leftCol, ok := watermarkStageRect(cols, rows, headerRows, mainBudget); ok {
 				wmLines := s.renderWatermarkLines(stageW, stageH)

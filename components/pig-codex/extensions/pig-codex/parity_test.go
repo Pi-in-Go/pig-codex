@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1540,6 +1541,133 @@ func TestPatchApprovalMatrixChecksDisk(t *testing.T) {
 			exists := err == nil
 			if exists != c.wantFileExists {
 				t.Fatalf("disk file %s exists=%v want %v (err=%v)", diskPath, exists, c.wantFileExists, err)
+			}
+		})
+	}
+}
+
+func TestShellCommandApprovalMatrixRunsRealCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell matrix test")
+	}
+	type tc struct {
+		name       string
+		policy     ApprovalPolicy
+		sandbox    SandboxMode
+		cmd        string
+		escalated  bool
+		approve    bool
+		wantPrompt bool
+		wantBlock  bool
+		wantRan    bool
+		wantMarker bool
+	}
+	cases := []tc{
+		// Read-only harmless command (`echo ok`)
+		{"readonly_cmd_never_ro", ApprovalNever, SandboxReadOnly, "echo ok", false, false, false, false, true, false},
+		{"readonly_cmd_on_request_ro", ApprovalOnRequest, SandboxReadOnly, "echo ok", false, false, false, false, true, false},
+		{"readonly_cmd_untrusted_ws", ApprovalUntrusted, SandboxWorkspaceWrite, "echo ok", false, false, false, false, true, false},
+		// Harmless mutating command (`touch ran.txt`)
+		{"mutating_never_ro_denies", ApprovalNever, SandboxReadOnly, "touch ran.txt", false, false, false, true, false, false},
+		{"mutating_on_request_ro_denies", ApprovalOnRequest, SandboxReadOnly, "touch ran.txt", false, false, false, true, false, false},
+		{"mutating_on_request_ws_runs_in_sandbox", ApprovalOnRequest, SandboxWorkspaceWrite, "touch ran.txt", false, !HasOSSandbox(), !HasOSSandbox(), false, true, true},
+		{"mutating_never_ws", ApprovalNever, SandboxWorkspaceWrite, "touch ran.txt", false, false, false, !HasOSSandbox(), HasOSSandbox(), HasOSSandbox()},
+		{"mutating_on_request_full_runs", ApprovalOnRequest, SandboxDangerFullAccess, "touch ran.txt", false, false, false, false, true, true},
+		{"mutating_never_full_runs", ApprovalNever, SandboxDangerFullAccess, "touch ran.txt", false, false, false, false, true, true},
+		{"mutating_untrusted_ws_prompts_cancel", ApprovalUntrusted, SandboxWorkspaceWrite, "touch ran.txt", false, false, true, true, false, false},
+		{"mutating_untrusted_ws_prompts_approve", ApprovalUntrusted, SandboxWorkspaceWrite, "touch ran.txt", false, true, true, false, true, true},
+		// Dangerous command (`rm -rf .nonexistent-target`)
+		{"dangerous_never_full_forbids", ApprovalNever, SandboxDangerFullAccess, "rm -rf .nonexistent-target", false, false, false, true, false, false},
+		{"dangerous_on_request_ws_prompts_cancel", ApprovalOnRequest, SandboxWorkspaceWrite, "rm -rf .nonexistent-target", false, false, true, true, false, false},
+		{"dangerous_on_request_full_prompts_cancel", ApprovalOnRequest, SandboxDangerFullAccess, "rm -rf .nonexistent-target", false, false, true, true, false, false},
+		// Explicit escalation (`sandbox_permissions = require_escalated`)
+		{"escalated_never_ws_forbids", ApprovalNever, SandboxWorkspaceWrite, "touch ran.txt", true, false, false, true, false, false},
+		{"escalated_on_request_ws_prompts_approve", ApprovalOnRequest, SandboxWorkspaceWrite, "touch ran.txt", true, true, true, false, true, true},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			base := t.TempDir()
+			home := filepath.Join(base, "home")
+			ws := filepath.Join(base, "ws")
+			if err := os.MkdirAll(home, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(ws, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
+			t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+			t.Setenv("PIG_CODING_AGENT_DIR", filepath.Join(home, ".pig", "agent"))
+
+			h, cleanup := startExtensionHarness(t, ws)
+			defer cleanup()
+			h.sendRequest("ev-start", map[string]any{
+				"method":     "event",
+				"event":      sdk.EventSessionStart,
+				"handler_id": h.handlers[sdk.EventSessionStart],
+				"args":       map[string]any{},
+			})
+			h.sendRequest("cmd-ap", map[string]any{"method": "command", "tool": "approvals", "args": string(c.policy)})
+			h.sendRequest("cmd-sb", map[string]any{"method": "command", "tool": "sandbox", "args": string(c.sandbox)})
+
+			args := map[string]any{"cmd": c.cmd, "login": false, "yield_time_ms": 4000}
+			if c.escalated {
+				args["sandbox_permissions"] = "require_escalated"
+			}
+			h.mu.Lock()
+			h.selectCalls = 0
+			if c.wantPrompt {
+				if c.approve {
+					h.selectQueue = []any{"1. " + ApprovalOptYesProceed + " (y)"}
+				} else {
+					h.selectQueue = []any{"3. " + ApprovalOptNoTellCodexDifferently + " (esc)"}
+				}
+			}
+			h.mu.Unlock()
+
+			ev := h.sendRequest("ev-tc", map[string]any{
+				"method":     "event",
+				"event":      sdk.EventToolCall,
+				"handler_id": h.handlers[sdk.EventToolCall],
+				"args": map[string]any{
+					"toolName":   "exec_command",
+					"toolCallId": "tc-sh-1",
+					"input":      args,
+				},
+			})
+			tcr, _ := ev["_pigToolCallResult"].(map[string]any)
+			blocked, _ := tcr["block"].(bool)
+			ran := false
+			if !blocked {
+				res := h.sendRequest("tool-exec", map[string]any{
+					"method":       "tool_call",
+					"tool":         "exec_command",
+					"tool_call_id": "tc-sh-1",
+					"args":         args,
+				})
+				isErr, _ := res["is_error"].(bool)
+				if isErr {
+					blocked = true
+				} else {
+					ran = true
+				}
+			}
+			h.mu.Lock()
+			prompted := h.selectCalls > 0
+			h.mu.Unlock()
+			if prompted != c.wantPrompt {
+				t.Fatalf("prompted=%v want %v", prompted, c.wantPrompt)
+			}
+			if blocked != c.wantBlock {
+				t.Fatalf("blocked=%v want %v", blocked, c.wantBlock)
+			}
+			if ran != c.wantRan {
+				t.Fatalf("ran=%v want %v", ran, c.wantRan)
+			}
+			_, err := os.Stat(filepath.Join(ws, "ran.txt"))
+			if (err == nil) != c.wantMarker {
+				t.Fatalf("ran.txt exists=%v want %v (err=%v)", err == nil, c.wantMarker, err)
 			}
 		})
 	}

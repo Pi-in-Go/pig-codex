@@ -375,9 +375,10 @@ func (s *codexSession) renderCommandCenterLocked(width, rows int) []string {
 	if rows >= 2 {
 		out[1] = clampLineWidth(s.renderCommandCenterTabsLocked(width, pal, counts), width)
 	}
-	// Row 2: blank separator (out[2] already "")
-
-	// Reserve bottom footer row (+ optional inline help rows when ? is toggled).
+	// Row 2: horizontal separator rule (matches upstream app/agent_center/render.rs).
+	if rows >= 3 && width >= 4 {
+		out[2] = clampLineWidth("  "+s.style(pal.fgBorder, strings.Repeat("─", max(1, width-4))), width)
+	}
 	footerStart := rows - 1
 	var helpLines []string
 	if s.ccHelpOpen && rows >= 8 {
@@ -388,8 +389,8 @@ func (s *codexSession) renderCommandCenterLocked(width, rows int) []string {
 		footerStart = rows - 1 - len(helpLines)
 	}
 
-	// Render grouped session list in rows [3 .. footerStart).
-	listTop := 3
+	// Render grouped session list in rows [4 .. footerStart) (blank row 3 after separator).
+	listTop := 4
 	listBudget := footerStart - listTop
 	if listBudget > 0 {
 		if len(flat) == 0 {
@@ -518,11 +519,7 @@ func (s *codexSession) renderCommandCenterSessionRowsLocked(sess SessionSummary,
 	case status == "working":
 		dot = "●"
 		dotStyle = pal.fgSuccess + ansiBold
-	case sess.Active:
-		dot = "●"
-		dotStyle = ccDotActiveBlue + ansiBold
 	}
-
 	selGlyph := " "
 	if selected {
 		selGlyph = "›"
