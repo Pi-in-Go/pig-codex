@@ -12,5 +12,12 @@ Unofficial Go port of [OpenAI Codex CLI](https://github.com/openai/codex) (`b5f1
 - **Slash Commands**: `/status`, `/diff`, `/plan`, `/approvals`, `/sandbox`, `/model`, `/effort`, `/statusline`, `/debug-config`, `/help`.
 - **Native D91 Codex TUI**: `>_ OpenAI Codex` header card, rounded composer box, live collapsible Plan checklist, Codex statusline, windowed `Selector`/`Settings` with `Confirm`, Kitty keyboard protocol, `NO_COLOR`, and `SIGWINCH` overlay retention.
 
+## Tern
+
+When run directly in a [Tern](https://stencil.so/tern) pane (`TERM_PROGRAM=tern` with no multiplexer such as `TMUX`, `STY`, `ZELLIJ`, or `HERDR_ENV` in between and Tern's "Native program surfaces" enabled), `pig-codex` draws natively through the Tern Surface Protocol (TSP) via `pig-tern/frontend`. Outside Tern, or if Tern does not answer the hello / closes the surface mid-run, it falls back seamlessly to `pig-codex`'s ANSI TUI.
+
+- **Native elements**: branded `>_ pig-codex` welcome card (`card`), structured assistant turns (`col`/`md` with `text` turn footer), toasts (`toast`) and compaction dividers (`rule`), numbered approval overlays (`card`/`button`) and inline forms, tool cards (`shell` for `exec_command`/`shell_command` with `Ran`/`Running` titles, `diff` for `apply_patch` with per-file `+N -M` stats, `checklist` for `update_plan`, `agent` for subagents, `tool` for `view_image`/`write_stdin`/MCP/etc.), consecutive read/search/list exploration commands folded into an `Explored` tool group, right-docked status sidebar (`overlay` with `kv`, `meter` for context left, live collapsible `checklist` for the active plan toggled by `Ctrl+P`, warnings list toggled by `F2`, and `table` for background processes; machine-readable `codex-state:` JSON is stripped from the bottom status strip via `FooterFilter`), composer-top dock header for Plan mode (`col`/`row`/`badge`, toggled by `Shift+Tab`), native `editor` with caret-anchored autocomplete, `picker`/`prefs` sheets for selectors and settings, custom working row with Stop (`row`/`spinner`/`elapsed`/`button`), and post-turn receipt (`text`).
+- **Opt-outs**: set `PIG_TUI_NATIVE=0` (or `TERN_TSP=0`) to stay on `pig-codex`'s ANSI TUI inside Tern; set `PIG_CODEX_STOCK_TUI=1` to decline both native Tern and ANSI and use PiG's stock TUI.
+
 ## Verification
 Verified with `pig-porter` v3.1 (`0 P0, 0 P1, 0 P2` static audit, 100% portmap parity, drop-in + E2E + live PTY frame invariants). See [`piglets/pig-codex/PARITY.md`](piglets/pig-codex/PARITY.md).

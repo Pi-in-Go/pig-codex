@@ -11,6 +11,7 @@ import (
 
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
 	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+	ternfe "github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend"
 )
 
 const (
@@ -73,12 +74,12 @@ type CodexState struct {
 
 // Frontend is the factory symbol discovered by PiG's fused Piglet builder.
 func Frontend() fe.Frontend {
-	return &codexFrontend{}
+	return ternfe.Or(newCodexNativeFrontend(), &codexFrontend{})
 }
 
-// New returns the pig-codex native PiG D91 TUI frontend.
+// New returns the pig-codex native PiG D91 TUI frontend (Tern-native with ANSI fallback).
 func New() fe.Frontend {
-	return &codexFrontend{}
+	return Frontend()
 }
 
 type codexFrontend struct{}
