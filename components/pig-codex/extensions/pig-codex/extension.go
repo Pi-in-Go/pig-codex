@@ -228,7 +228,7 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		}
 
 		pol, sb, root := s.policyAndRoot(ctx)
-		verdict := EvaluateToolCall(pol, sb, toolName, input)
+		verdict := EvaluateToolCallInRoot(pol, sb, root, toolName, input)
 		if blocked, reason := s.enforceToolApproval(ctx, root, toolCallID, toolName, input, verdict); blocked {
 			return map[string]any{
 				"block":  true,
@@ -1274,6 +1274,42 @@ func (s *codexRuntime) cmdStatus(ctx sdk.Context) error {
 		agentsLabel = strings.Join(names, ", ")
 	}
 
+	tokensUsed := 0
+	contextWin := "100% left (0 used)"
+	if usage, err := ctx.GetContextUsage(); err == nil && usage != nil && usage.Tokens != nil {
+		tokensUsed = *usage.Tokens
+		if usage.Percent != nil {
+			leftPct := max(0, int(100.0-*usage.Percent+0.5))
+			contextWin = fmt.Sprintf("%d%% left (%d used)", leftPct, *usage.Tokens)
+		} else {
+			contextWin = fmt.Sprintf("%d used", *usage.Tokens)
+		}
+	}
+
+	if ctx.HasUI() {
+		sbDisp := st.SandboxLabel
+		if sbDisp == "" {
+			sbDisp = st.SandboxMode
+		}
+		title := strings.Join([]string{
+			"Session status",
+			fmt.Sprintf("Version: v%s", st.Version),
+			fmt.Sprintf("Model: %s (reasoning %s)", st.Model, st.Effort),
+			fmt.Sprintf("Directory: %s", st.Cwd),
+			fmt.Sprintf("Permissions: %s (%s / %s)", st.Permissions, st.ApprovalPolicy, sbDisp),
+			fmt.Sprintf("Agents.md: %s", agentsLabel),
+			fmt.Sprintf("Token usage: %d total  (%d input + 0 output)", tokensUsed, tokensUsed),
+			fmt.Sprintf("Context window: %s", contextWin),
+		}, "\n")
+		_, _, _ = ctx.Select(title, []string{
+			"Server:              Local background server",
+			fmt.Sprintf("Model:               %s (reasoning %s)", st.Model, st.Effort),
+			fmt.Sprintf("Token usage:         %d total  (%d input + 0 output)", tokensUsed, tokensUsed),
+			"Limits:              data not available yet",
+		})
+		return nil
+	}
+
 	var b strings.Builder
 	fmt.Fprintf(&b, ">_ PiG-Codex (v%s)\n\n", st.Version)
 	b.WriteString("Overview\n")
@@ -1300,16 +1336,7 @@ func (s *codexRuntime) cmdStatus(ctx sdk.Context) error {
 
 	b.WriteString("\nSession\n")
 	fmt.Fprintf(&b, "  Plan mode:       %v\n", st.PlanMode)
-	if usage, err := ctx.GetContextUsage(); err == nil && usage != nil && usage.Tokens != nil {
-		if usage.Percent != nil {
-			leftPct := max(0, int(100.0-*usage.Percent+0.5))
-			fmt.Fprintf(&b, "  Context window:  %d%% left (%d used)\n", leftPct, *usage.Tokens)
-		} else {
-			fmt.Fprintf(&b, "  Context window:  %d used\n", *usage.Tokens)
-		}
-	} else {
-		b.WriteString("  Context window:  100% left (0 used)\n")
-	}
+	fmt.Fprintf(&b, "  Context window:  %s\n", contextWin)
 	if running := len(s.execMgr.list()); running > 0 {
 		fmt.Fprintf(&b, "  Processes:       %d active (see /ps)\n", running)
 	}
@@ -1450,6 +1477,16 @@ func (s *codexRuntime) cmdWarnings(ctx sdk.Context, args string) error {
 		return sendCommandOutput(ctx, fmt.Sprintf("Cleared %d warning(s).", count))
 	}
 	st := s.snapshotState()
+	if ctx.HasUI() {
+		opts := make([]string, 0, max(1, len(st.Warnings)))
+		if len(st.Warnings) == 0 {
+			opts = append(opts, "No warnings")
+		} else {
+			opts = append(opts, st.Warnings...)
+		}
+		_, _, _ = ctx.Select("Warnings", opts)
+		return nil
+	}
 	if len(st.Warnings) == 0 {
 		return sendCommandOutput(ctx, "No active warnings.")
 	}
@@ -1543,6 +1580,66 @@ func (s *codexRuntime) cmdStatusline(ctx sdk.Context, args string) error {
 	fields := strings.Fields(strings.ReplaceAll(args, ",", " "))
 	if len(fields) == 0 {
 		st := s.snapshotState()
+		if ctx.HasUI() {
+			active := make(map[string]bool, len(st.Statusline))
+			for _, f := range st.Statusline {
+				active[f] = true
+			}
+			type slItem struct {
+				id   string
+				desc string
+			}
+			catalog := []slItem{
+				{"model-with-reasoning", "Current model name with reasoning level"},
+				{"current-dir", "Current working directory"},
+				{"thread-name", "Current thread name (omitted when unnamed)"},
+				{"model", "Current model name"},
+				{"reasoning", "Current reasoning level"},
+				{"project-name", "Project name (omitted when unavailable)"},
+				{"git-branch", "Current git branch name"},
+				{"permissions", "Active permission profile or sandbox summary"},
+				{"context-remaining", "Percentage of context window remaining"},
+				{"codex-version", "Codex application version"},
+			}
+			opts := make([]string, 0, len(catalog)+1)
+			opts = append(opts, "[x] Use theme colors      Apply colors from the active /theme")
+			for _, item := range catalog {
+				mark := "[ ]"
+				if active[item.id] {
+					mark = "[x]"
+				}
+				opts = append(opts, fmt.Sprintf("%s %-20s  %s", mark, item.id, item.desc))
+			}
+			choice, ok, err := ctx.Select("Configure Status Line\nSelect which items to display in the status line.", opts)
+			if err != nil || !ok {
+				return nil
+			}
+			picked := strings.TrimSpace(fmt.Sprint(choice))
+			for _, item := range catalog {
+				if strings.Contains(picked, " "+item.id+" ") || strings.HasSuffix(picked, " "+item.id) {
+					var next []string
+					if active[item.id] {
+						for _, f := range st.Statusline {
+							if f != item.id {
+								next = append(next, f)
+							}
+						}
+					} else {
+						next = append(slices.Clone(st.Statusline), item.id)
+					}
+					if len(next) == 0 {
+						next = DefaultStatusline()
+					}
+					s.mu.Lock()
+					s.cfg.Statusline = next
+					s.mu.Unlock()
+					_ = s.persistPigConfig()
+					s.publishState(ctx)
+					return sendCommandOutput(ctx, "Statusline updated: "+strings.Join(next, ", "))
+				}
+			}
+			return nil
+		}
 		return sendCommandOutput(ctx, "Current statusline items: "+strings.Join(st.Statusline, ", "))
 	}
 	if len(fields) == 1 && strings.EqualFold(fields[0], "reset") {

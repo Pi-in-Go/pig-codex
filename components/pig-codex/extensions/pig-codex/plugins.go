@@ -474,10 +474,26 @@ func (s *codexRuntime) discoverPlugins() []CodexPlugin {
 
 func (s *codexRuntime) cmdPlugins(ctx sdk.Context) error {
 	plugins := s.discoverPlugins()
+	if ctx.HasUI() {
+		opts := make([]string, 0, max(1, len(plugins)))
+		if len(plugins) == 0 {
+			opts = append(opts, "No marketplace plugins available  No plugins are available in the discovered marketplaces")
+		} else {
+			for _, p := range plugins {
+				desc := p.Description
+				if desc == "" {
+					desc = p.Format
+				}
+				opts = append(opts, fmt.Sprintf("%-28s  %s", p.Name, desc))
+			}
+		}
+		title := fmt.Sprintf("Plugins\nBrowse plugins from available marketplaces.\nInstalled %d of %d available plugins.", len(plugins), len(plugins))
+		_, _, _ = ctx.Select(title, opts)
+		return nil
+	}
 	if len(plugins) == 0 {
 		return sendCommandOutput(ctx, "No Codex plugins installed.")
 	}
-
 	var b strings.Builder
 	fmt.Fprintf(&b, "Installed Codex Plugins (%d):\n", len(plugins))
 	for _, p := range plugins {

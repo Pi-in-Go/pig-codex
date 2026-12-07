@@ -330,9 +330,9 @@ func TestApprovalsChoicesSessionAndPrefixRulePersistence(t *testing.T) {
 		t.Fatalf("expected cached session approval to allow repeat command, got %+v", ev4)
 	}
 
-	// 4. Decline option blocks execution.
+	// 4. Cancel option blocks execution.
 	h.mu.Lock()
-	h.selectQueue = []any{ApprovalOptNoContinueWithoutRunning}
+	h.selectQueue = []any{ApprovalOptNoTellCodexDifferently}
 	h.mu.Unlock()
 	ev5 := h.sendRequest("ev-tc-5", map[string]any{
 		"method":     "event",
@@ -345,10 +345,10 @@ func TestApprovalsChoicesSessionAndPrefixRulePersistence(t *testing.T) {
 	})
 	tcr, _ := ev5["_pigToolCallResult"].(map[string]any)
 	if blocked, _ := tcr["block"].(bool); !blocked {
-		t.Fatalf("expected decline option to block command, got %+v", ev5)
+		t.Fatalf("expected cancel option to block command, got %+v", ev5)
 	}
-	if reason, _ := tcr["reason"].(string); !strings.Contains(reason, "user declined exec_command") {
-		t.Fatalf("expected decline reason, got %q", reason)
+	if reason, _ := tcr["reason"].(string); !strings.Contains(reason, "user cancelled exec_command") {
+		t.Fatalf("expected cancel reason, got %q", reason)
 	}
 
 	// 5. Patch approval with numbered "Yes, and don't ask again for these files" caches for session.
@@ -849,7 +849,8 @@ func TestApplyPatchReadOnlyExplicitGrantSafety(t *testing.T) {
 		t.Fatalf("expected second un-gated apply_patch to be blocked after single-use grant consumption, got %+v", second)
 	}
 
-	// 6. Outside-workspace path MUST be refused even when approved.
+	// 6. Outside-workspace path requires approval, and once explicitly approved, applies
+	// (matching upstream codex-rs/core/src/safety.rs:123 + tools/runtimes/apply_patch.rs).
 	h.mu.Lock()
 	h.selectQueue = []any{"1. " + ApprovalOptYesProceed + " (y)"}
 	h.mu.Unlock()
@@ -864,7 +865,7 @@ func TestApplyPatchReadOnlyExplicitGrantSafety(t *testing.T) {
 		},
 	})
 	if blocked, _ := unwrapBlock(approvedOut); blocked {
-		t.Fatalf("expected gate to allow before containment check, got %+v", approvedOut)
+		t.Fatalf("expected gate to allow explicitly approved outside-workspace patch, got %+v", approvedOut)
 	}
 	outsideRes := h.sendRequest("apply-out", map[string]any{
 		"method":       "tool_call",
@@ -872,10 +873,14 @@ func TestApplyPatchReadOnlyExplicitGrantSafety(t *testing.T) {
 		"tool_call_id": "tc-out",
 		"args":         map[string]any{"input": outsidePatch},
 	})
-	if isErr, _ := outsideRes["is_error"].(bool); !isErr {
-		t.Fatalf("expected outside-workspace patch to be refused even when approved, got %+v", outsideRes)
+	if isErr, _ := outsideRes["is_error"].(bool); isErr {
+		t.Fatalf("expected explicitly approved outside-workspace patch to apply, got %+v", outsideRes)
 	}
-
+	outsideDisk := filepath.Clean(filepath.Join(ws, "../escape.txt"))
+	if _, err := os.Stat(outsideDisk); err != nil {
+		t.Fatalf("expected approved outside-workspace file %s to exist on disk: %v", outsideDisk, err)
+	}
+	_ = os.Remove(outsideDisk)
 	// 7. Per-file session grant ("Yes, and don't ask again for these files"):
 	// approve a.txt for session -> subsequent patch to a.txt passes without prompting;
 	// patch to a.txt + b.txt prompts; direct un-gated patch to b.txt is refused;
@@ -1350,5 +1355,192 @@ func TestCodexHomeReadOnlyDuringApprovals(t *testing.T) {
 	rawPig, err := os.ReadFile(pigRules)
 	if err != nil || !strings.Contains(string(rawPig), `prefix_rule(pattern=["cargo", "test"], decision="allow")`) {
 		t.Fatalf("expected Pig rules file %s to contain persisted cargo test rule, err=%v content=%q", pigRules, err, string(rawPig))
+	}
+}
+
+func TestPatchApprovalMatrixChecksDisk(t *testing.T) {
+	type tc struct {
+		name           string
+		policy         ApprovalPolicy
+		sandbox        SandboxMode
+		relPath        string
+		approve        bool
+		wantPrompt     bool
+		wantBlocked    bool
+		wantFileExists bool
+	}
+	cases := []tc{
+		{
+			name:           "on-request_workspace-write_inside_auto_applies",
+			policy:         ApprovalOnRequest,
+			sandbox:        SandboxWorkspaceWrite,
+			relPath:        "inside.txt",
+			wantPrompt:     !HasOSSandbox(),
+			approve:        !HasOSSandbox(),
+			wantFileExists: true,
+		},
+		{
+			name:           "on-request_workspace-write_outside_prompts_and_applies_when_approved",
+			policy:         ApprovalOnRequest,
+			sandbox:        SandboxWorkspaceWrite,
+			relPath:        "../outside-approved.txt",
+			wantPrompt:     true,
+			approve:        true,
+			wantFileExists: true,
+		},
+		{
+			name:           "on-request_workspace-write_outside_prompts_and_blocks_when_cancelled",
+			policy:         ApprovalOnRequest,
+			sandbox:        SandboxWorkspaceWrite,
+			relPath:        "../outside-cancelled.txt",
+			wantPrompt:     true,
+			approve:        false,
+			wantBlocked:    true,
+			wantFileExists: false,
+		},
+		{
+			name:           "never_workspace-write_outside_rejects",
+			policy:         ApprovalNever,
+			sandbox:        SandboxWorkspaceWrite,
+			relPath:        "../outside-never.txt",
+			wantPrompt:     false,
+			wantBlocked:    true,
+			wantFileExists: false,
+		},
+		{
+			name:           "on-request_workspace-write_protected_git_prompts",
+			policy:         ApprovalOnRequest,
+			sandbox:        SandboxWorkspaceWrite,
+			relPath:        ".git/pwn.txt",
+			wantPrompt:     true,
+			approve:        false,
+			wantBlocked:    true,
+			wantFileExists: false,
+		},
+		{
+			name:           "on-request_read-only_prompts_and_applies_when_approved",
+			policy:         ApprovalOnRequest,
+			sandbox:        SandboxReadOnly,
+			relPath:        "ro-approved.txt",
+			wantPrompt:     true,
+			approve:        true,
+			wantFileExists: true,
+		},
+		{
+			name:           "on-request_read-only_prompts_and_blocks_when_cancelled",
+			policy:         ApprovalOnRequest,
+			sandbox:        SandboxReadOnly,
+			relPath:        "ro-cancelled.txt",
+			wantPrompt:     true,
+			approve:        false,
+			wantBlocked:    true,
+			wantFileExists: false,
+		},
+		{
+			name:           "never_read-only_rejects",
+			policy:         ApprovalNever,
+			sandbox:        SandboxReadOnly,
+			relPath:        "ro-never.txt",
+			wantPrompt:     false,
+			wantBlocked:    true,
+			wantFileExists: false,
+		},
+		{
+			name:           "untrusted_workspace-write_inside_prompts",
+			policy:         ApprovalUntrusted,
+			sandbox:        SandboxWorkspaceWrite,
+			relPath:        "untrusted.txt",
+			wantPrompt:     true,
+			approve:        false,
+			wantBlocked:    true,
+			wantFileExists: false,
+		},
+		{
+			name:           "on-request_danger-full-access_outside_auto_applies",
+			policy:         ApprovalOnRequest,
+			sandbox:        SandboxDangerFullAccess,
+			relPath:        "../full-access.txt",
+			wantPrompt:     false,
+			wantFileExists: true,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			base := t.TempDir()
+			home := filepath.Join(base, "home")
+			ws := filepath.Join(base, "ws")
+			if err := os.MkdirAll(filepath.Join(ws, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(home, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
+			t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+			t.Setenv("PIG_CODING_AGENT_DIR", filepath.Join(home, ".pig", "agent"))
+
+			h, cleanup := startExtensionHarness(t, ws)
+			defer cleanup()
+			h.sendRequest("ev-start", map[string]any{
+				"method":     "event",
+				"event":      sdk.EventSessionStart,
+				"handler_id": h.handlers[sdk.EventSessionStart],
+				"args":       map[string]any{},
+			})
+			h.sendRequest("cmd-ap", map[string]any{"method": "command", "tool": "approvals", "args": string(c.policy)})
+			h.sendRequest("cmd-sb", map[string]any{"method": "command", "tool": "sandbox", "args": string(c.sandbox)})
+
+			patchText := fmt.Sprintf("*** Begin Patch\n*** Add File: %s\n+payload\n*** End Patch\n", c.relPath)
+			h.mu.Lock()
+			h.selectCalls = 0
+			if c.wantPrompt {
+				if c.approve {
+					h.selectQueue = []any{"1. " + ApprovalOptYesProceed + " (y)"}
+				} else {
+					h.selectQueue = []any{"3. " + ApprovalOptNoTellCodexDifferently + " (esc)"}
+				}
+			}
+			h.mu.Unlock()
+
+			ev := h.sendRequest("ev-tc", map[string]any{
+				"method":     "event",
+				"event":      sdk.EventToolCall,
+				"handler_id": h.handlers[sdk.EventToolCall],
+				"args": map[string]any{
+					"toolName":   "apply_patch",
+					"toolCallId": "tc-1",
+					"input":      map[string]any{"input": patchText},
+				},
+			})
+			h.mu.Lock()
+			prompted := h.selectCalls > 0
+			h.mu.Unlock()
+			if prompted != c.wantPrompt {
+				t.Fatalf("prompted=%v want %v (ev=%+v)", prompted, c.wantPrompt, ev)
+			}
+			tcr, _ := ev["_pigToolCallResult"].(map[string]any)
+			blocked, _ := tcr["block"].(bool)
+			if blocked != c.wantBlocked {
+				t.Fatalf("blocked=%v want %v (ev=%+v)", blocked, c.wantBlocked, ev)
+			}
+			if !blocked {
+				res := h.sendRequest("tool-ap", map[string]any{
+					"method":       "tool_call",
+					"tool":         "apply_patch",
+					"tool_call_id": "tc-1",
+					"args":         map[string]any{"input": patchText},
+				})
+				if isErr, _ := res["isError"].(bool); isErr {
+					t.Fatalf("expected apply_patch tool to succeed, got %+v", res)
+				}
+			}
+			diskPath := filepath.Clean(filepath.Join(ws, c.relPath))
+			_, err := os.Stat(diskPath)
+			exists := err == nil
+			if exists != c.wantFileExists {
+				t.Fatalf("disk file %s exists=%v want %v (err=%v)", diskPath, exists, c.wantFileExists, err)
+			}
+		})
 	}
 }

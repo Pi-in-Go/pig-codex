@@ -300,6 +300,16 @@ func isHunkHeader(trimmed string) bool {
 // canonical paths of every file touched by the patch (adds, deletes, updates,
 // and both source and destination of moves), verified to lie inside workspaceRoot.
 func ExtractPatchTargetPaths(workspaceRoot, patchText string) ([]string, error) {
+	return extractPatchTargetPaths(workspaceRoot, patchText, false)
+}
+
+// ExtractPatchTargetPathsUncontained returns the sorted, deduplicated canonical
+// paths of every file touched by patchText, including paths outside workspaceRoot.
+func ExtractPatchTargetPathsUncontained(workspaceRoot, patchText string) ([]string, error) {
+	return extractPatchTargetPaths(workspaceRoot, patchText, true)
+}
+
+func extractPatchTargetPaths(workspaceRoot, patchText string, allowOutside bool) ([]string, error) {
 	hunks, err := ParsePatch(patchText)
 	if err != nil {
 		return nil, err
@@ -317,7 +327,7 @@ func ExtractPatchTargetPaths(workspaceRoot, patchText string) ([]string, error) 
 	seen := make(map[string]struct{}, len(hunks))
 	paths := make([]string, 0, len(hunks))
 	addResolved := func(rel string) error {
-		target, err := resolveContainedPath(absRoot, rel, false)
+		target, err := resolveContainedPath(absRoot, rel, allowOutside)
 		if err != nil {
 			return err
 		}

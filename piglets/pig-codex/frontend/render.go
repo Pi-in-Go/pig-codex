@@ -277,6 +277,11 @@ func (s *codexSession) renderFrameLocked(cols, rows int) (lines []string, cursor
 		return out, 0, 0, false
 	}
 
+	// Full-screen Resume Session browser matches upstream codex-rs/tui/src/resume_picker.rs.
+	if sel, ok := s.activeResumeSelectorLocked(); ok {
+		return s.renderResumeBrowserLocked(sel, cols, rows), 0, 0, false
+	}
+
 	var canvas []string
 	if s.agentsOpen {
 		if cols < commandCenterMinSplitCols {
@@ -1497,7 +1502,7 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 		editor = &fe.Editor{Placeholder: "Ask PiG-Codex to do anything", Sendable: true}
 	}
 
-	isApprovalModal := selector != nil && (isCodexApprovalSelector(*selector) || isCodexBorderlessPicker(*selector))
+	isApprovalModal := selector != nil && (isCodexApprovalSelector(*selector) || isCodexBorderlessPicker(*selector) || isCodexStatusSelector(*selector) || isCodexStatuslineSelector(*selector) || isCodexPluginsSelector(*selector) || isCodexWarningsSelector(*selector))
 	composerHasText := editor != nil && editor.Text != ""
 	composerShellMode := editor != nil && strings.HasPrefix(editor.Text, "!")
 	composerPopupOpen := editor != nil && (editor.Autocomplete != nil && len(editor.Autocomplete.Items) > 0 || (strings.HasPrefix(editor.Text, "/") && len(dockBelow) > 0) || (strings.Contains(editor.Text, "@") && len(dockBelow) > 0))
@@ -1736,6 +1741,7 @@ func formatSlashPopupRows(lines []string, cols int) []string {
 		if len(fields) == 2 {
 			desc = strings.TrimSpace(fields[1])
 		}
+		desc = codexSlashDescription(cmd, desc)
 		if w := tui.VisibleWidth(cmd); w > maxCmdW {
 			maxCmdW = w
 		}
@@ -1819,12 +1825,13 @@ func (s *codexSession) renderStructuredAutocompleteLocked(ac *fe.Autocomplete, c
 		} else {
 			styledLbl = s.style(pal.fgSubtle, lbl)
 		}
-		if strings.TrimSpace(it.Description) == "" {
+		desc := codexSlashDescription(lbl, it.Description)
+		if strings.TrimSpace(desc) == "" {
 			out = append(out, clampLineWidth(lead+styledLbl, cols))
 			continue
 		}
 		pad := strings.Repeat(" ", max(2, maxLabelW-tui.VisibleWidth(lbl)+2))
-		out = append(out, clampLineWidth(lead+styledLbl+pad+s.style(ansiDim+pal.fgMuted, it.Description), cols))
+		out = append(out, clampLineWidth(lead+styledLbl+pad+s.style(ansiDim+pal.fgMuted, desc), cols))
 	}
 	return out
 }
@@ -2208,6 +2215,63 @@ func isCodexBorderlessPicker(sel fe.Selector) bool {
 		t == "Select a review preset" ||
 		t == "Update Model Permissions"
 }
+
+func isCodexStatusSelector(sel fe.Selector) bool {
+	t := strings.TrimSpace(sel.Title)
+	return t == "Session status" || strings.HasPrefix(t, "Session status\n")
+}
+
+func isCodexStatuslineSelector(sel fe.Selector) bool {
+	t := strings.TrimSpace(sel.Title)
+	return t == "Configure Status Line" || strings.HasPrefix(t, "Configure Status Line\n")
+}
+
+func isCodexPluginsSelector(sel fe.Selector) bool {
+	t := strings.TrimSpace(sel.Title)
+	return t == "Plugins" || strings.HasPrefix(t, "Plugins\n")
+}
+
+func isCodexWarningsSelector(sel fe.Selector) bool {
+	return strings.TrimSpace(sel.Title) == "Warnings"
+}
+
+func isCodexResumeSelector(sel fe.Selector) bool {
+	t := strings.TrimSpace(sel.Title)
+	return strings.HasPrefix(t, "Resume Session") || t == "Resume a previous session"
+}
+
+func (s *codexSession) activeResumeSelectorLocked() (fe.Selector, bool) {
+	for _, n := range s.nodes[fe.RegionDock] {
+		if sel, ok := n.Node.(fe.Selector); ok && isCodexResumeSelector(sel) {
+			return sel, true
+		}
+	}
+	return fe.Selector{}, false
+}
+
+// codexSlashDescription normalizes PiG built-in slash command descriptions to match
+// upstream codex-rs/tui/src/slash_command.rs:95-165 for commands Codex defines.
+// PiG-only commands (such as /login) keep PiG's own description verbatim.
+func codexSlashDescription(cmd, desc string) string {
+	switch strings.TrimPrefix(strings.TrimSpace(cmd), "/") {
+	case "model":
+		return "choose what model and reasoning effort to use"
+	case "export":
+		return "export the conversation as markdown"
+	case "copy":
+		return "copy the last response or part of it"
+	case "fork":
+		return "fork the current chat"
+	case "logout":
+		return "log out of Codex"
+	case "new":
+		return "start a new chat during a conversation"
+	case "resume":
+		return "resume a saved chat"
+	default:
+		return desc
+	}
+}
 func (s *codexSession) renderApprovalSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
 	pal := s.paletteLocked()
 	titleLines := strings.Split(strings.TrimSpace(sel.Title), "\n")
@@ -2292,9 +2356,214 @@ func (s *codexSession) renderApprovalSelectorLocked(sel fe.Selector, cols, maxRo
 	return out
 }
 
+// renderStatusCardSelectorLocked renders upstream Codex's tabbed Session status card
+// (codex-rs/tui/src/chatwidget/status_view.rs:209-392, status/card.rs:716-908).
+func (s *codexSession) renderStatusCardSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
+	pal := s.paletteLocked()
+	ver := "v" + s.codexState.Version
+	if ver == "v" {
+		ver = "v0.1.0"
+	}
+	titleLeft := "  " + s.style(pal.fgAccent, ">_ ") + s.style(pal.fgPrimary+ansiBold, "Session status")
+	verStyled := s.style(ansiDim+pal.fgMuted, ver)
+	gap := max(2, cols-tui.VisibleWidth(titleLeft)-tui.VisibleWidth(verStyled))
+	header := clampLineWidth(titleLeft+strings.Repeat(" ", gap)+verStyled, cols)
+
+	tabs := clampLineWidth(
+		"   "+s.style(pal.fgPrimary+ansiBold, "Overview")+"   "+s.style(pal.fgMuted, "Configuration")+"   "+s.style(pal.fgMuted, "Session"),
+		cols,
+	)
+
+	out := []string{header, "", tabs, ""}
+	for _, it := range sel.Items {
+		out = append(out, clampLineWidth("  "+s.style(pal.fgPrimary, it.Label), cols))
+	}
+	out = append(out, "", "", "", clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "←/→ tabs · ↑/↓/j/k select · c copy all · esc close"), cols), "")
+	if len(out) > maxRows && maxRows > 0 {
+		out = out[:maxRows]
+	}
+	return out
+}
+
+// renderStatuslineSelectorLocked renders upstream Codex's Configure Status Line picker
+// (codex-rs/tui/src/bottom_pane/status_line_setup.rs:354-410).
+func (s *codexSession) renderStatuslineSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
+	pal := s.paletteLocked()
+	out := []string{
+		clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, "Configure Status Line"), cols),
+		clampLineWidth("  "+s.style(pal.fgSubtle, "Select which items to display in the status line."), cols),
+		"",
+		clampLineWidth("  "+s.style(pal.fgMuted, "Type to search"), cols),
+		"",
+	}
+	maxItems := max(1, min(7, min(len(sel.Items), maxRows-len(out)-3)))
+	for i := range maxItems {
+		it := sel.Items[i]
+		marker := "  "
+		style := pal.fgSubtle
+		if it.ID == sel.Selected {
+			marker = s.style(pal.fgAccent+ansiBold, "› ")
+			style = pal.fgPrimary + ansiBold
+		}
+		out = append(out, clampLineWidth(marker+s.style(style, it.Label), cols))
+		if i == 0 && len(sel.Items) > 1 {
+			out = append(out, clampLineWidth("  "+s.style(pal.fgBorder, "───────────────────────"), cols))
+		}
+	}
+	if len(sel.Items) > maxItems {
+		out = append(out, clampLineWidth(s.style(pal.fgMuted, "↓"), cols))
+	}
+	preview := strings.Join(s.renderStatuslineSegmentsLocked(), " · ")
+	if preview != "" {
+		out = append(out, clampLineWidth("  "+s.style(pal.fgSubtle, preview), cols))
+	}
+	out = append(out, clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "space toggle · ←/→ reorder · enter save · esc cancel"), cols))
+	if len(out) > maxRows && maxRows > 0 {
+		out = out[:maxRows]
+	}
+	return out
+}
+
+// renderPluginsSelectorLocked renders upstream Codex's tabbed Plugins browser
+// (codex-rs/tui/src/chatwidget/plugin_catalog.rs:747-771).
+func (s *codexSession) renderPluginsSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
+	pal := s.paletteLocked()
+	titleLines := strings.Split(strings.TrimSpace(sel.Title), "\n")
+	sub1 := "Browse plugins from available marketplaces."
+	sub2 := "Installed 0 of 0 available plugins."
+	if len(titleLines) > 1 {
+		sub1 = titleLines[1]
+	}
+	if len(titleLines) > 2 {
+		sub2 = titleLines[2]
+	}
+	out := []string{
+		clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, "Plugins"), cols),
+		clampLineWidth("  "+s.style(pal.fgSubtle, sub1), cols),
+		clampLineWidth("  "+s.style(pal.fgSubtle, sub2), cols),
+		"",
+		clampLineWidth("   "+s.style(pal.fgPrimary+ansiBold, "All Plugins")+"   "+s.style(pal.fgMuted, "Installed (0)   OpenAI Curated   Workspace   Shared with me   Add Marketplace"), cols),
+		"",
+		clampLineWidth("  "+s.style(pal.fgMuted, "Type to search plugins"), cols),
+		"",
+	}
+	for _, it := range sel.Items {
+		marker := "  "
+		style := pal.fgSubtle
+		if it.ID == sel.Selected {
+			marker = s.style(pal.fgAccent+ansiBold, "› ")
+			style = pal.fgPrimary + ansiBold
+		}
+		out = append(out, clampLineWidth(marker+s.style(style, it.Label), cols))
+	}
+	for len(out)+1 < min(maxRows, 18) {
+		out = append(out, "")
+	}
+	out = append(out, clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "←/→ tabs · enter details · tab toggle · esc close"), cols))
+	if len(out) > maxRows && maxRows > 0 {
+		out = out[:maxRows]
+	}
+	return out
+}
+
+// renderWarningsSelectorLocked renders upstream Codex's Warnings overlay panel
+// (codex-rs/tui/src/bottom_pane/warnings_view_render.rs:19-105).
+func (s *codexSession) renderWarningsSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
+	pal := s.paletteLocked()
+	warns := s.activeWarningsLocked()
+	total := len(warns)
+	if total == 0 && len(sel.Items) > 0 && sel.Items[0].Label != "No warnings" {
+		total = len(sel.Items)
+	}
+	header := "Warnings"
+	if total > 0 {
+		header = fmt.Sprintf("Warnings · 1 of %d", total)
+	}
+	out := []string{
+		clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, header), cols),
+		"",
+	}
+	if len(warns) > 0 {
+		for _, wl := range tui.WrapTextWithAnsi(warns[0], max(4, cols-4)) {
+			out = append(out, clampLineWidth("  "+s.style(pal.fgPrimary, wl), cols))
+		}
+	} else if len(sel.Items) > 0 {
+		for _, wl := range tui.WrapTextWithAnsi(sel.Items[0].Label, max(4, cols-4)) {
+			out = append(out, clampLineWidth("  "+s.style(pal.fgPrimary, wl), cols))
+		}
+	} else {
+		out = append(out, clampLineWidth("  "+s.style(pal.fgSubtle, "No warnings"), cols))
+	}
+	out = append(out, "", clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "k keep & next · esc dismiss & close"), cols))
+	if len(out) > maxRows && maxRows > 0 {
+		out = out[:maxRows]
+	}
+	return out
+}
+
+// renderResumeBrowserLocked renders upstream Codex's full-screen session browser
+// (codex-rs/tui/src/resume_picker.rs:171,2721-2845,4234).
+func (s *codexSession) renderResumeBrowserLocked(sel fe.Selector, cols, rows int) []string {
+	pal := s.paletteLocked()
+	out := make([]string, rows)
+	if rows <= 0 {
+		return out
+	}
+	set := func(r int, line string) {
+		if r >= 0 && r < rows {
+			out[r] = clampLineWidth(line, cols)
+		}
+	}
+	set(0, " "+s.style(pal.fgPrimary+ansiBold, "Resume a previous session"))
+	set(2, " "+s.style(pal.fgSubtle, "Filter:  ")+s.style(pal.fgPrimary+ansiBold, "Cwd")+"  "+s.style(pal.fgMuted, "All")+"    "+s.style(pal.fgSubtle, "Status:  ")+s.style(pal.fgPrimary+ansiBold, "Active")+"  "+s.style(pal.fgMuted, "Archived")+"    "+s.style(pal.fgSubtle, "Sort:  ")+s.style(pal.fgPrimary+ansiBold, "Updated")+"  "+s.style(pal.fgMuted, "Created"))
+	if sel.Query != "" {
+		set(4, " "+s.style(pal.fgPrimary, "Search: "+sel.Query))
+	} else {
+		set(4, " "+s.style(pal.fgMuted, "Type to search"))
+	}
+
+	footerStart := max(6, rows-4)
+	if len(sel.Items) == 0 {
+		set(6, "  "+s.style(pal.fgMuted+ansiItalic, "No sessions yet"))
+	} else {
+		row := 6
+		for _, it := range sel.Items {
+			if row >= footerStart {
+				break
+			}
+			marker := "  "
+			style := pal.fgSubtle
+			if it.ID == sel.Selected {
+				marker = s.style(pal.fgAccent+ansiBold, "› ")
+				style = pal.fgPrimary + ansiBold
+			}
+			set(row, marker+s.style(style, it.Label))
+			row++
+		}
+	}
+	countStr := fmt.Sprintf(" %d / %d · 100%% ─", len(sel.Items), len(sel.Items))
+	ruleW := max(0, cols-tui.VisibleWidth(countStr))
+	set(rows-4, s.style(pal.fgBorder, strings.Repeat("─", ruleW)+countStr))
+	set(rows-3, " "+s.style(ansiDim+pal.fgMuted, "enter resume   esc exit   ⌃c exit   tab focus sort/filter   ←/→ change option"))
+	set(rows-2, " "+s.style(ansiDim+pal.fgMuted, "⌃o comfortable view   ⌃t transcript   ⌃e expand   ↑/↓ browse"))
+	return out
+}
+
 func (s *codexSession) renderSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
 	if maxRows < 3 {
 		maxRows = 3
+	}
+	if isCodexStatusSelector(sel) {
+		return s.renderStatusCardSelectorLocked(sel, cols, maxRows)
+	}
+	if isCodexStatuslineSelector(sel) {
+		return s.renderStatuslineSelectorLocked(sel, cols, maxRows)
+	}
+	if isCodexPluginsSelector(sel) {
+		return s.renderPluginsSelectorLocked(sel, cols, maxRows)
+	}
+	if isCodexWarningsSelector(sel) {
+		return s.renderWarningsSelectorLocked(sel, cols, maxRows)
 	}
 	if isCodexApprovalSelector(sel) || isCodexBorderlessPicker(sel) {
 		return s.renderApprovalSelectorLocked(sel, cols, maxRows)

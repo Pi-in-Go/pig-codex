@@ -401,6 +401,8 @@ type testHost struct {
 	notifies        []string
 	confirmPrompts  []string
 	selectQueue     []any
+	selectCalls     int
+	lastSelectTitle string
 	inputQueue      []any
 	confirmResult   bool
 	thinkingLevels  []string
@@ -551,6 +553,10 @@ func (h *testHost) handleHostCall(id, method string, args map[string]any) {
 		h.mu.Unlock()
 	case "ui.select":
 		h.mu.Lock()
+		h.selectCalls++
+		if tstr, ok := args["title"].(string); ok {
+			h.lastSelectTitle = tstr
+		}
 		if len(h.selectQueue) > 0 {
 			val := h.selectQueue[0]
 			h.selectQueue = h.selectQueue[1:]
@@ -860,8 +866,11 @@ func TestExtensionLifecycleToolsAndSlashCommands(t *testing.T) {
 	}
 
 	h.sendRequest("cmd-status", map[string]any{"method": "command", "tool": "status", "args": ""})
-	if out := h.lastOutput(); !strings.Contains(out, ">_ PiG-Codex (v") || !strings.Contains(out, "Overview") || !strings.Contains(out, "Configuration") || !strings.Contains(out, "Session") {
-		t.Fatalf("unexpected /status output: %q", out)
+	h.mu.Lock()
+	statusTitle := h.lastSelectTitle
+	h.mu.Unlock()
+	if !strings.Contains(statusTitle, "Session status") || !strings.Contains(statusTitle, "Model:") || !strings.Contains(statusTitle, "Permissions:") {
+		t.Fatalf("unexpected /status modal title: %q", statusTitle)
 	}
 
 	h.sendRequest("cmd-debug", map[string]any{"method": "command", "tool": "debug-config", "args": ""})
@@ -1383,8 +1392,11 @@ func TestDeepBackendCommandsActiveProcsAndHostSync(t *testing.T) {
 
 	// 4. /warnings prints active warnings via multiline SendMessage and /warnings clear dismisses them.
 	h.sendRequest("cmd-warn-show", map[string]any{"method": "command", "tool": "warnings", "args": ""})
-	if out := h.lastOutput(); !strings.Contains(out, "Active warnings") {
-		t.Fatalf("expected /warnings to list active warnings, got %q", out)
+	h.mu.Lock()
+	warnTitle := h.lastSelectTitle
+	h.mu.Unlock()
+	if warnTitle != "Warnings" {
+		t.Fatalf("expected /warnings to open Warnings modal, got %q", warnTitle)
 	}
 	h.sendRequest("cmd-warn-clear", map[string]any{"method": "command", "tool": "warnings", "args": "clear"})
 	if len(h.codexState().Warnings) != 0 {

@@ -2,6 +2,7 @@ package pigcodex
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/MichaelKinsy/PiG/extensions/sdk"
@@ -842,7 +843,16 @@ func EvaluateShellCommand(policy ApprovalPolicy, sandbox SandboxMode, cmd string
 }
 
 // EvaluateToolCall evaluates any PiG/Codex tool call against policy + sandbox.
+// When workspaceRoot is empty, patch target containment checks fall back to
+// sandbox-mode-only evaluation.
 func EvaluateToolCall(policy ApprovalPolicy, sandbox SandboxMode, toolName string, input map[string]any) PolicyVerdict {
+	return EvaluateToolCallInRoot(policy, sandbox, "", toolName, input)
+}
+
+// EvaluateToolCallInRoot evaluates any PiG/Codex tool call against policy + sandbox
+// with workspaceRoot for apply_patch target containment (mirroring upstream
+// codex-rs/core/src/safety.rs:assess_patch_safety).
+func EvaluateToolCallInRoot(policy ApprovalPolicy, sandbox SandboxMode, workspaceRoot, toolName string, input map[string]any) PolicyVerdict {
 	switch toolName {
 	case "shell_command", "exec_command", "bash", "exec":
 		cmd := stringParam(input, "command")
@@ -864,28 +874,7 @@ func EvaluateToolCall(policy ApprovalPolicy, sandbox SandboxMode, toolName strin
 		return PolicyVerdict{Decision: DecisionAllow, Mutating: false}
 
 	case "apply_patch":
-		if sandbox == SandboxReadOnly {
-			if policy == ApprovalNever {
-				return PolicyVerdict{
-					Decision: DecisionDeny,
-					Reason:   "sandbox mode 'read-only' forbids apply_patch",
-					Mutating: true,
-				}
-			}
-			return PolicyVerdict{
-				Decision: DecisionPrompt,
-				Reason:   "sandbox mode 'read-only' requires approval for apply_patch",
-				Mutating: true,
-			}
-		}
-		if policy == ApprovalUntrusted {
-			return PolicyVerdict{
-				Decision: DecisionPrompt,
-				Reason:   "approval policy 'untrusted' requires confirmation for apply_patch",
-				Mutating: true,
-			}
-		}
-		return PolicyVerdict{Decision: DecisionAllow, Mutating: true}
+		return evaluateApplyPatch(policy, sandbox, workspaceRoot, input)
 
 	case "edit", "write":
 		if sandbox == SandboxReadOnly {
@@ -916,6 +905,91 @@ func EvaluateToolCall(policy ApprovalPolicy, sandbox SandboxMode, toolName strin
 		}
 		return PolicyVerdict{Decision: DecisionAllow}
 	}
+}
+
+// evaluateApplyPatch mirrors upstream codex-rs/core/src/safety.rs:assess_patch_safety.
+func evaluateApplyPatch(policy ApprovalPolicy, sandbox SandboxMode, workspaceRoot string, input map[string]any) PolicyVerdict {
+	// Upstream safety.rs:85-87: UnlessTrusted always asks the user before checking writable paths.
+	if policy == ApprovalUntrusted {
+		return PolicyVerdict{
+			Decision: DecisionPrompt,
+			Reason:   "approval policy 'untrusted' requires confirmation for apply_patch",
+			Mutating: true,
+		}
+	}
+
+	// Upstream safety.rs:106-112: auto-approve iff all patch targets are within writable
+	// paths (and not under protected root metadata) AND either full-access (Disabled) or
+	// an OS sandbox is available.
+	constrained := false
+	switch sandbox {
+	case SandboxDangerFullAccess:
+		constrained = true
+	case SandboxReadOnly:
+		constrained = false
+	case SandboxWorkspaceWrite:
+		if HasOSSandbox() {
+			constrained = isPatchConstrainedToWorkspace(workspaceRoot, input)
+		}
+	}
+
+	if constrained {
+		return PolicyVerdict{Decision: DecisionAllow, Mutating: true}
+	}
+	if policy == ApprovalNever {
+		reason := "writing outside of the project; rejected by user approval settings"
+		if sandbox == SandboxReadOnly {
+			reason = "writing is blocked by read-only sandbox; rejected by user approval settings"
+		}
+		return PolicyVerdict{
+			Decision: DecisionDeny,
+			Reason:   reason,
+			Mutating: true,
+		}
+	}
+	reason := "apply_patch targets a path outside writable roots or without OS sandbox"
+	if sandbox == SandboxReadOnly {
+		reason = "sandbox mode 'read-only' requires approval for apply_patch"
+	}
+	return PolicyVerdict{
+		Decision: DecisionPrompt,
+		Reason:   reason,
+		Mutating: true,
+	}
+}
+
+func isPatchConstrainedToWorkspace(workspaceRoot string, input map[string]any) bool {
+	patchText := stringParam(input, "input")
+	if strings.TrimSpace(patchText) == "" {
+		patchText = stringParam(input, "patch")
+	}
+	if strings.TrimSpace(workspaceRoot) == "" || strings.TrimSpace(patchText) == "" {
+		return true
+	}
+	paths, err := ExtractPatchTargetPaths(workspaceRoot, patchText)
+	if err != nil {
+		return false
+	}
+	absRoot := normalizeSandboxPath(workspaceRoot)
+	for _, p := range paths {
+		if isUnderProtectedRootMetadata(absRoot, p) {
+			return false
+		}
+	}
+	return true
+}
+
+func isUnderProtectedRootMetadata(absRoot, targetPath string) bool {
+	if absRoot == "" {
+		return false
+	}
+	for _, name := range protectedMetadataNames {
+		meta := filepath.Join(absRoot, name)
+		if targetPath == meta || strings.HasPrefix(targetPath, meta+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // enforcePolicyOnContext applies a PolicyVerdict during EventToolCall or tool execution.

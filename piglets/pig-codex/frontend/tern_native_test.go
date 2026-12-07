@@ -114,7 +114,7 @@ func TestTernNativeBrandWelcomeAndStructuredTranscript(t *testing.T) {
 						Required: true,
 						Options: []fe.FormOption{
 							{Value: "allow", Label: "Yes, proceed"},
-							{Value: "deny", Label: "No, continue without running it"},
+							{Value: "cancel", Label: "No, and tell Codex what to do differently"},
 						},
 					}},
 				}},

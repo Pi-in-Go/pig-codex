@@ -738,18 +738,19 @@ func (s *codexRuntime) applyPatchTool(ctx sdk.Context, params map[string]any) (a
 		return sdk.ToolResult{Content: "error: input patch text is required", IsError: true}, nil
 	}
 	pol, sb, root := s.policyAndRoot(ctx)
-	verdict := EvaluateToolCall(pol, sb, "apply_patch", params)
+	verdict := EvaluateToolCallInRoot(pol, sb, root, "apply_patch", params)
 	if verdict.Decision == DecisionDeny {
 		return sdk.ToolResult{Content: "blocked: " + verdict.Reason, IsError: true}, nil
 	}
-	// Upgrade a read-only sandbox to workspace-write ONLY if the EventToolCall gate
-	// recorded an explicit single-use grant or per-file session approval covering
-	// every file touched by this patch. Without a grant, read-only stands.
+	// Upgrade sandbox only when EventToolCall recorded an explicit single-use
+	// grant or per-file session approval covering every file touched by this
+	// patch (read-only -> workspace-write for in-workspace patches, or
+	// danger-full-access when the approved patch targets outside-workspace paths).
 	effectiveSB := sb
-	if sb == SandboxReadOnly {
-		targetPaths, pathErr := ExtractPatchTargetPaths(root, patchText)
+	if verdict.Decision == DecisionPrompt || sb == SandboxReadOnly {
+		targetPaths, pathErr := ExtractPatchTargetPathsUncontained(root, patchText)
 		if pathErr == nil && s.approvals != nil && s.approvals.consumePatchGrant(ctx.ToolCallID(), patchText, targetPaths) {
-			effectiveSB = SandboxWorkspaceWrite
+			effectiveSB = SandboxDangerFullAccess
 		}
 	}
 	res, err := ApplyPatch(root, effectiveSB, patchText)

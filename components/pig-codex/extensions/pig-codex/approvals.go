@@ -22,7 +22,6 @@ const (
 	ApprovalOptYesDontAskSessionCmd       = "Yes, and don't ask again for this command in this session"
 	ApprovalOptYesDontAskSessionFiles     = "Yes, and don't ask again for these files"
 	ApprovalOptYesAllowPermissionsSession = "Yes, and allow these permissions for this session"
-	ApprovalOptNoContinueWithoutRunning   = "No, continue without running it"
 	ApprovalOptNoTellCodexDifferently     = "No, and tell Codex what to do differently"
 
 	ApprovalOptPermGrantTurn        = "Yes, grant these permissions for this turn"
@@ -499,7 +498,7 @@ func (s *codexRuntime) promptExecApproval(
 	type choiceEntry struct {
 		label    string
 		shortcut string
-		kind     string // "accept", "prefix", "session", "decline", "cancel"
+		kind     string // "accept", "prefix", "session", "cancel"
 	}
 	var entries []choiceEntry
 	entries = append(entries, choiceEntry{label: ApprovalOptYesProceed, shortcut: "(y)", kind: "accept"})
@@ -533,7 +532,6 @@ func (s *codexRuntime) promptExecApproval(
 		kindByLabel[plainNum] = e.kind
 		kindByLabel[e.label] = e.kind
 	}
-	kindByLabel[ApprovalOptNoContinueWithoutRunning] = "decline"
 	title := BuildExecApprovalTitle(cmd, reason)
 	choice, ok, err := ctx.SelectWithOptions(title, options, sdk.DialogOptions{BlockedKind: "permission"})
 	if err != nil {
@@ -559,8 +557,6 @@ func (s *codexRuntime) promptExecApproval(
 		}
 		emitApprovalNotice(ctx, FormatExecApprovalNotice(cmd, ApprovalOutcomeAcceptForSession, nil))
 		return false, ""
-	case "decline":
-		return true, fmt.Sprintf("user declined exec_command (%s)", reason)
 	case "cancel":
 		return true, fmt.Sprintf("user cancelled exec_command (%s)", reason)
 	default:
@@ -655,7 +651,7 @@ func emitApprovalNotice(ctx sdk.Context, msg string) {
 func (s *codexRuntime) promptPatchApproval(ctx sdk.Context, root, toolCallID, patchText, detail, reason string) (bool, string) {
 	var targetPaths []string
 	if strings.TrimSpace(patchText) != "" && strings.TrimSpace(root) != "" {
-		if paths, err := ExtractPatchTargetPaths(root, patchText); err == nil {
+		if paths, err := ExtractPatchTargetPathsUncontained(root, patchText); err == nil {
 			targetPaths = paths
 		}
 	}
