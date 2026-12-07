@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  PIG_COMMIT: 'e3bf765b836c085c595db960e4d2874bf153e55b' # PiG feat/piglet-lock
+  PIG_COMMIT: '50547432fcddac13ed8d0c0300007b7d347ec3ba' # PiG feat/piglet-lock
 
 jobs:
   check:
