@@ -2,6 +2,8 @@ package pigcodex
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,6 +53,7 @@ type approvalStore struct {
 	mu              sync.RWMutex
 	sessionCommands map[string]bool
 	sessionPatchOK  bool
+	patchGrants     map[string]int
 	sessionPerms    map[string]bool
 	turnPerms       map[string]bool
 	allowedPrefixes [][]string
@@ -60,6 +63,7 @@ type approvalStore struct {
 func newApprovalStore() *approvalStore {
 	return &approvalStore{
 		sessionCommands: map[string]bool{},
+		patchGrants:     map[string]int{},
 		sessionPerms:    map[string]bool{},
 		turnPerms:       map[string]bool{},
 	}
@@ -75,6 +79,7 @@ func (a *approvalStore) resetSession() {
 	a.mu.Lock()
 	a.sessionCommands = map[string]bool{}
 	a.sessionPatchOK = false
+	a.patchGrants = map[string]int{}
 	a.sessionPerms = map[string]bool{}
 	a.turnPerms = map[string]bool{}
 	a.mu.Unlock()
@@ -258,6 +263,55 @@ func (a *approvalStore) approvePatchForSession() {
 	a.mu.Unlock()
 }
 
+// patchGrantKey returns a stable key for a single-use patch approval grant:
+// the toolCallID when available, otherwise "sha256:<hex>" of the patch text.
+func patchGrantKey(toolCallID, patchText string) string {
+	if id := strings.TrimSpace(toolCallID); id != "" {
+		return "call:" + id
+	}
+	sum := sha256.Sum256([]byte(patchText))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// grantPatchOnce records a single-use approval grant for a specific apply_patch call.
+func (a *approvalStore) grantPatchOnce(toolCallID, patchText string) {
+	key := patchGrantKey(toolCallID, patchText)
+	a.mu.Lock()
+	if a.patchGrants == nil {
+		a.patchGrants = map[string]int{}
+	}
+	a.patchGrants[key]++
+	a.mu.Unlock()
+}
+
+// consumePatchGrant returns true if patch execution is explicitly authorized
+// (either via session-wide patch approval or by consuming a single-use grant
+// recorded by the EventToolCall approval gate).
+func (a *approvalStore) consumePatchGrant(toolCallID, patchText string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sessionPatchOK {
+		return true
+	}
+	for _, key := range []string{
+		patchGrantKey(toolCallID, ""),
+		patchGrantKey("", patchText),
+	} {
+		if toolCallID == "" && strings.HasPrefix(key, "call:") {
+			continue
+		}
+		if n := a.patchGrants[key]; n > 0 {
+			if n == 1 {
+				delete(a.patchGrants, key)
+			} else {
+				a.patchGrants[key] = n - 1
+			}
+			return true
+		}
+	}
+	return false
+}
+
 func (a *approvalStore) approvePrefixRule(prefix []string) error {
 	if len(prefix) == 0 {
 		return errors.New("empty prefix rule")
@@ -333,16 +387,17 @@ func (s *codexRuntime) promptExecApproval(
 	}
 
 	type choiceEntry struct {
-		label string
-		kind  string // "accept", "prefix", "session", "decline", "cancel"
+		label    string
+		shortcut string
+		kind     string // "accept", "prefix", "session", "decline", "cancel"
 	}
 	var entries []choiceEntry
-	entries = append(entries, choiceEntry{label: ApprovalOptYesProceed, kind: "accept"})
+	entries = append(entries, choiceEntry{label: ApprovalOptYesProceed, shortcut: "(y)", kind: "accept"})
 	hasPrefix := false
 	if len(prefixRule) > 0 {
 		prefixLabel := ApprovalPrefixOptionLabel(prefixRule)
 		if !strings.ContainsAny(prefixLabel, "\r\n") {
-			entries = append(entries, choiceEntry{label: prefixLabel, kind: "prefix"})
+			entries = append(entries, choiceEntry{label: prefixLabel, shortcut: "(p)", kind: "prefix"})
 			hasPrefix = true
 		}
 	}
@@ -351,16 +406,18 @@ func (s *codexRuntime) promptExecApproval(
 		if hasAdditionalPermissions {
 			sessionLabel = ApprovalOptYesAllowPermissionsSession
 		}
-		entries = append(entries, choiceEntry{label: sessionLabel, kind: "session"})
+		entries = append(entries, choiceEntry{label: sessionLabel, shortcut: "(a)", kind: "session"})
 	}
-	entries = append(entries, choiceEntry{label: ApprovalOptNoTellCodexDifferently, kind: "cancel"})
+	entries = append(entries, choiceEntry{label: ApprovalOptNoTellCodexDifferently, shortcut: "(esc)", kind: "cancel"})
 
 	options := make([]string, len(entries))
-	kindByLabel := make(map[string]string, len(entries)*2)
+	kindByLabel := make(map[string]string, len(entries)*3)
 	for i, e := range entries {
-		numbered := fmt.Sprintf("%d. %s", i+1, e.label)
+		numbered := fmt.Sprintf("%d. %s %s", i+1, e.label, e.shortcut)
+		plainNum := fmt.Sprintf("%d. %s", i+1, e.label)
 		options[i] = numbered
 		kindByLabel[numbered] = e.kind
+		kindByLabel[plainNum] = e.kind
 		kindByLabel[e.label] = e.kind
 	}
 	kindByLabel[ApprovalOptNoContinueWithoutRunning] = "decline"
@@ -375,16 +432,19 @@ func (s *codexRuntime) promptExecApproval(
 	selected := fmt.Sprint(choice)
 	switch kindByLabel[selected] {
 	case "accept":
+		emitApprovalNotice(ctx, FormatExecApprovalNotice(cmd, ApprovalOutcomeAccept, nil))
 		return false, ""
 	case "prefix":
 		if s.approvals != nil {
 			_ = s.approvals.approvePrefixRule(prefixRule)
 		}
+		emitApprovalNotice(ctx, FormatExecApprovalNotice(cmd, ApprovalOutcomeAcceptWithPrefixRule, prefixRule))
 		return false, ""
 	case "session":
 		if s.approvals != nil {
 			s.approvals.approveCommandForSession(cmd)
 		}
+		emitApprovalNotice(ctx, FormatExecApprovalNotice(cmd, ApprovalOutcomeAcceptForSession, nil))
 		return false, ""
 	case "decline":
 		return true, fmt.Sprintf("user declined exec_command (%s)", reason)
@@ -396,10 +456,11 @@ func (s *codexRuntime) promptExecApproval(
 }
 
 // BuildExecApprovalTitle formats the upstream Codex exec approval prompt header
-// ("Would you like to run the following command?" + optional Reason + "$ <cmd>").
+// ("Would you like to run the following command?" + Environment: local + optional Reason + "$ <cmd>").
 func BuildExecApprovalTitle(cmd, reason string) string {
 	var parts []string
 	parts = append(parts, "Would you like to run the following command?")
+	parts = append(parts, "Environment: local")
 	if r := strings.TrimSpace(reason); r != "" {
 		parts = append(parts, "Reason: "+r)
 	}
@@ -410,15 +471,19 @@ func BuildExecApprovalTitle(cmd, reason string) string {
 }
 
 // BuildPatchApprovalTitle formats the upstream Codex patch approval prompt header
-// ("Would you like to make the following edits?" + optional Reason + diff/file preview).
-func BuildPatchApprovalTitle(detail, reason string) string {
+// ("Would you like to make the following edits?" + Description + Destination).
+func BuildPatchApprovalTitle(destination, reason string) string {
 	var parts []string
 	parts = append(parts, "Would you like to make the following edits?")
-	if r := strings.TrimSpace(reason); r != "" {
+	parts = append(parts, "Description: Apply proposed file edits")
+	if d := strings.TrimSpace(destination); d != "" {
+		if strings.HasPrefix(d, "Destination:") {
+			parts = append(parts, d)
+		} else {
+			parts = append(parts, "Destination: "+d)
+		}
+	} else if r := strings.TrimSpace(reason); r != "" {
 		parts = append(parts, "Reason: "+r)
-	}
-	if d := strings.TrimSpace(detail); d != "" {
-		parts = append(parts, truncateMultilinePreview(d, 8, 120))
 	}
 	return strings.Join(parts, "\n")
 }
@@ -437,33 +502,75 @@ func truncateMultilinePreview(s string, maxLines, maxLineChars int) string {
 	return strings.Join(rawLines, "\n")
 }
 
+// FormatExecApprovalNotice formats upstream's post-approval history notice from
+// codex-rs/tui/src/history_cell/approvals.rs (new_approval_decision_cell).
+func FormatExecApprovalNotice(cmd string, outcome ApprovalOutcome, prefixRule []string) string {
+	snippet := strings.TrimSpace(cmd)
+	switch outcome {
+	case ApprovalOutcomeAcceptWithPrefixRule:
+		if len(prefixRule) > 0 {
+			return fmt.Sprintf("✔ You approved codex to always run commands that start with %s", strings.Join(prefixRule, " "))
+		}
+		if snippet != "" {
+			return fmt.Sprintf("✔ You approved codex to run %s this time", snippet)
+		}
+		return "✔ You approved this request this time"
+	case ApprovalOutcomeAcceptForSession:
+		if snippet != "" {
+			return fmt.Sprintf("✔ You approved codex to run %s every time this session", snippet)
+		}
+		return "✔ You approved this request every time this session"
+	default:
+		if snippet != "" {
+			return fmt.Sprintf("✔ You approved codex to run %s this time", snippet)
+		}
+		return "✔ You approved this request this time"
+	}
+}
+
+func emitApprovalNotice(ctx sdk.Context, msg string) {
+	if msg == "" || !ctx.HasUI() {
+		return
+	}
+	ctx.Notify(msg, "info")
+}
+
 // promptPatchApproval presents upstream's 3-choice numbered patch approval dialog.
-func (s *codexRuntime) promptPatchApproval(ctx sdk.Context, detail, reason string) (bool, string) {
+// When the user approves once, it records an explicit single-use grant keyed to
+// toolCallID (or patchText hash) in s.approvals so applyPatchTool only upgrades
+// a read-only sandbox when an explicit grant is present.
+func (s *codexRuntime) promptPatchApproval(ctx sdk.Context, toolCallID, patchText, detail, reason string) (bool, string) {
 	if s.approvals != nil && s.approvals.isPatchApprovedForSession() {
 		return false, ""
 	}
 	if !ctx.HasUI() {
 		return true, fmt.Sprintf("approval required for apply_patch (%s), but no interactive UI is available", reason)
 	}
-
 	rawOpts := []struct {
-		label string
-		kind  string
+		label    string
+		shortcut string
+		kind     string
 	}{
-		{ApprovalOptYesProceed, "accept"},
-		{ApprovalOptYesDontAskSessionFiles, "session"},
-		{ApprovalOptNoTellCodexDifferently, "cancel"},
+		{ApprovalOptYesProceed, "(y)", "accept"},
+		{ApprovalOptYesDontAskSessionFiles, "(a)", "session"},
+		{ApprovalOptNoTellCodexDifferently, "(esc)", "cancel"},
 	}
 	options := make([]string, len(rawOpts))
-	kindByLabel := make(map[string]string, len(rawOpts)*2)
+	kindByLabel := make(map[string]string, len(rawOpts)*3)
 	for i, o := range rawOpts {
-		numbered := fmt.Sprintf("%d. %s", i+1, o.label)
+		numbered := fmt.Sprintf("%d. %s %s", i+1, o.label, o.shortcut)
+		plainNum := fmt.Sprintf("%d. %s", i+1, o.label)
 		options[i] = numbered
 		kindByLabel[numbered] = o.kind
+		kindByLabel[plainNum] = o.kind
 		kindByLabel[o.label] = o.kind
 	}
 
-	title := BuildPatchApprovalTitle(detail, reason)
+	dest := strings.TrimSpace(ctx.Cwd())
+	if dest == "" {
+		dest = detail
+	}
+	title := BuildPatchApprovalTitle(dest, reason)
 	choice, ok, err := ctx.SelectWithOptions(title, options, sdk.DialogOptions{BlockedKind: "permission"})
 	if err != nil {
 		return true, fmt.Sprintf("approval dialog failed: %v", err)
@@ -473,6 +580,9 @@ func (s *codexRuntime) promptPatchApproval(ctx sdk.Context, detail, reason strin
 	}
 	switch kindByLabel[fmt.Sprint(choice)] {
 	case "accept":
+		if s.approvals != nil {
+			s.approvals.grantPatchOnce(toolCallID, patchText)
+		}
 		return false, ""
 	case "session":
 		if s.approvals != nil {

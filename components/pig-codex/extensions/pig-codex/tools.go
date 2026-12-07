@@ -792,8 +792,16 @@ func (s *codexRuntime) applyPatchTool(ctx sdk.Context, params map[string]any) (a
 	if verdict.Decision == DecisionDeny {
 		return sdk.ToolResult{Content: "blocked: " + verdict.Reason, IsError: true}, nil
 	}
-
-	res, err := ApplyPatch(root, sb, patchText)
+	// Upgrade a read-only sandbox to workspace-write ONLY if the EventToolCall gate
+	// recorded an explicit single-use or session-wide approval grant for this call.
+	// Without a grant (direct call, hook failure, or bypass), read-only stands.
+	effectiveSB := sb
+	if sb == SandboxReadOnly {
+		if s.approvals != nil && s.approvals.consumePatchGrant(ctx.ToolCallID(), patchText) {
+			effectiveSB = SandboxWorkspaceWrite
+		}
+	}
+	res, err := ApplyPatch(root, effectiveSB, patchText)
 	if err != nil {
 		if res.HasChanges() {
 			s.triggerGitProbe(ctx)

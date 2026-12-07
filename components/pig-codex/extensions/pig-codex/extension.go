@@ -208,6 +208,10 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		if toolName == "" {
 			toolName = stringParam(data, "name")
 		}
+		toolCallID := stringParam(data, "toolCallId")
+		if toolCallID == "" {
+			toolCallID = stringParam(data, "callId")
+		}
 		input, _ := data["input"].(map[string]any)
 		if input == nil {
 			input, _ = data["args"].(map[string]any)
@@ -215,7 +219,7 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 
 		pol, sb, _ := s.policyAndRoot(ctx)
 		verdict := EvaluateToolCall(pol, sb, toolName, input)
-		if blocked, reason := s.enforceToolApproval(ctx, toolName, input, verdict); blocked {
+		if blocked, reason := s.enforceToolApproval(ctx, toolCallID, toolName, input, verdict); blocked {
 			return map[string]any{
 				"block":  true,
 				"reason": reason,
@@ -798,7 +802,7 @@ func (s *codexRuntime) buildPromptSection() string {
 	return strings.Join(parts, "\n\n")
 }
 
-func (s *codexRuntime) enforceToolApproval(ctx sdk.Context, toolName string, input map[string]any, verdict PolicyVerdict) (bool, string) {
+func (s *codexRuntime) enforceToolApproval(ctx sdk.Context, toolCallID, toolName string, input map[string]any, verdict PolicyVerdict) (bool, string) {
 	switch verdict.Decision {
 	case DecisionAllow:
 		return false, ""
@@ -813,8 +817,14 @@ func (s *codexRuntime) enforceToolApproval(ctx sdk.Context, toolName string, inp
 			}
 			prefixRule := stringSliceParam(input["prefix_rule"])
 			return s.promptExecApproval(ctx, cmd, verdict.Reason, prefixRule, input["additional_permissions"] != nil)
-		case "apply_patch", "edit", "write":
-			return s.promptPatchApproval(ctx, summarizeToolCallDetail(toolName, input), verdict.Reason)
+		case "apply_patch":
+			patchText := stringParam(input, "input")
+			if strings.TrimSpace(patchText) == "" {
+				patchText = stringParam(input, "patch")
+			}
+			return s.promptPatchApproval(ctx, toolCallID, patchText, summarizeToolCallDetail(toolName, input), verdict.Reason)
+		case "edit", "write":
+			return s.promptPatchApproval(ctx, toolCallID, "", summarizeToolCallDetail(toolName, input), verdict.Reason)
 		default:
 			return enforcePolicyOnContext(ctx, toolName, verdict, summarizeToolCallDetail(toolName, input))
 		}

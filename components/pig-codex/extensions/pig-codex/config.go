@@ -125,7 +125,7 @@ func DefaultProjectRootMarkers() []string {
 // DefaultConfig returns Codex defaults before applying any config files.
 func DefaultConfig() CodexConfig {
 	return CodexConfig{
-		Model:              "gpt-5-codex",
+		Model:              "",
 		Effort:             EffortMedium,
 		ApprovalPolicy:     ApprovalOnRequest,
 		SandboxMode:        SandboxWorkspaceWrite,

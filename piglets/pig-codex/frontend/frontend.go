@@ -568,6 +568,14 @@ func (s *codexSession) HandleInput(data string) bool {
 			return true
 		}
 
+		// Handle approval overlay shortcut keys ((y), (p), (a), (d), (r), (esc)) via Env.Act.
+		if act, ok := s.matchApprovalShortcutLocked(data); ok {
+			if s.env.Act != nil {
+				s.env.Act(act)
+			}
+			return true
+		}
+
 		// Do not steal keys when a capturing overlay, selector, or settings dialog owns focus.
 		if s.hasCapturingOverlayLocked() || s.hasActiveSelectorOrSettingsLocked() {
 			return false
@@ -895,6 +903,42 @@ func (s *codexSession) hasActiveSelectorOrSettingsLocked() bool {
 		}
 	}
 	return false
+}
+
+// matchApprovalShortcutLocked matches single-key approval shortcuts (y, p, a, d, r)
+// against an active Codex approval Selector's item suffix "(k)" and returns the
+// corresponding fe.Action (Choose item or Dismiss on esc).
+func (s *codexSession) matchApprovalShortcutLocked(data string) (fe.Action, bool) {
+	var (
+		selID string
+		sel   fe.Selector
+		found bool
+	)
+	for _, n := range s.nodes[fe.RegionDock] {
+		if v, ok := n.Node.(fe.Selector); ok && isCodexApprovalSelector(v) {
+			selID = n.ID
+			sel = v
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fe.Action{}, false
+	}
+	if isEscapeKey(data) {
+		return fe.Action{Node: selID, Kind: fe.Dismiss}, true
+	}
+	for _, key := range []string{"y", "p", "a", "d", "r"} {
+		if isRuneKey(data, key) {
+			suffix := "(" + key + ")"
+			for _, it := range sel.Items {
+				if strings.HasSuffix(strings.TrimSpace(it.Label), suffix) {
+					return fe.Action{Node: selID, Kind: fe.Choose, Item: it.ID}, true
+				}
+			}
+		}
+	}
+	return fe.Action{}, false
 }
 
 func (s *codexSession) Suspend() {

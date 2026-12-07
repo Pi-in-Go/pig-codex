@@ -210,7 +210,31 @@ func EvaluateToolCall(policy ApprovalPolicy, sandbox SandboxMode, toolName strin
 		}
 		return PolicyVerdict{Decision: DecisionAllow, Mutating: false}
 
-	case "apply_patch", "edit", "write":
+	case "apply_patch":
+		if sandbox == SandboxReadOnly {
+			if policy == ApprovalNever {
+				return PolicyVerdict{
+					Decision: DecisionDeny,
+					Reason:   "sandbox mode 'read-only' forbids apply_patch",
+					Mutating: true,
+				}
+			}
+			return PolicyVerdict{
+				Decision: DecisionPrompt,
+				Reason:   "sandbox mode 'read-only' requires approval for apply_patch",
+				Mutating: true,
+			}
+		}
+		if policy == ApprovalUntrusted {
+			return PolicyVerdict{
+				Decision: DecisionPrompt,
+				Reason:   "approval policy 'untrusted' requires confirmation for apply_patch",
+				Mutating: true,
+			}
+		}
+		return PolicyVerdict{Decision: DecisionAllow, Mutating: true}
+
+	case "edit", "write":
 		if sandbox == SandboxReadOnly {
 			return PolicyVerdict{
 				Decision: DecisionDeny,

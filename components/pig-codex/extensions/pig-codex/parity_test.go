@@ -709,3 +709,219 @@ func TestAllTenDeclaredToolsEndToEnd(t *testing.T) {
 		t.Fatalf("expected data:image/png;base64,... in view_image details, got %+v", d)
 	}
 }
+
+// TestApplyPatchReadOnlyExplicitGrantSafety verifies that apply_patch under
+// read-only + on-request ONLY upgrades to workspace-write when EventToolCall
+// recorded an explicit approval grant, consumes single-use grants, honors
+// session grants, blocks direct un-gated tool invocations, blocks on decline
+// or missing UI, refuses outside-workspace paths even when approved, and
+// keeps edit/write denied under read-only.
+func TestApplyPatchReadOnlyExplicitGrantSafety(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("PIG_CODING_AGENT_DIR", filepath.Join(home, ".pig", "agent"))
+	ws := t.TempDir()
+
+	h, cleanup := startExtensionHarness(t, ws)
+	defer cleanup()
+
+	// Set read-only + on-request via /permissions read-only.
+	h.sendRequest("cmd-ro", map[string]any{
+		"method": "command",
+		"tool":   "permissions",
+		"args":   "read-only",
+	})
+
+	addPatch := "*** Begin Patch\n*** Add File: inside.txt\n+ok\n*** End Patch"
+	outsidePatch := "*** Begin Patch\n*** Add File: ../escape.txt\n+bad\n*** End Patch"
+	toolCallHandlerID := h.handlers[sdk.EventToolCall]
+	unwrapBlock := func(res map[string]any) (bool, string) {
+		if inner, ok := res["_pigToolCallResult"].(map[string]any); ok {
+			b, _ := inner["block"].(bool)
+			return b, fmt.Sprint(inner["reason"])
+		}
+		b, _ := res["block"].(bool)
+		return b, fmt.Sprint(res["reason"])
+	}
+
+	// 1. Direct tool invocation without EventToolCall gate MUST be blocked by read-only.
+	direct := h.sendRequest("direct-ro", map[string]any{
+		"method":       "tool_call",
+		"tool":         "apply_patch",
+		"tool_call_id": "tc-direct",
+		"args":         map[string]any{"input": addPatch},
+	})
+	if isErr, _ := direct["is_error"].(bool); !isErr || !strings.Contains(fmt.Sprint(direct["content"]), "read-only") {
+		t.Fatalf("expected direct un-gated apply_patch in read-only to fail, got %+v", direct)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "inside.txt")); !os.IsNotExist(err) {
+		t.Fatalf("inside.txt must not exist after un-gated read-only call")
+	}
+
+	// 2. edit / write remain denied under read-only.
+	for _, toolName := range []string{"edit", "write"} {
+		v := EvaluateToolCall(ApprovalOnRequest, SandboxReadOnly, toolName, map[string]any{"path": "a.txt"})
+		if v.Decision != DecisionDeny {
+			t.Fatalf("expected %s under read-only to be DecisionDeny, got %+v", toolName, v)
+		}
+	}
+
+	// 3. No UI -> EventToolCall blocks in headless mode (hasUI=false).
+	hHeadless, cleanupHeadless := startExtensionHarnessMode(t, ws, "rpc", false)
+	defer cleanupHeadless()
+	hHeadless.sendRequest("cmd-ro-hl", map[string]any{
+		"method": "command",
+		"tool":   "permissions",
+		"args":   "read-only",
+	})
+	noUI := hHeadless.sendRequest("ev-noui", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": hHeadless.handlers[sdk.EventToolCall],
+		"args": map[string]any{
+			"toolName":   "apply_patch",
+			"toolCallId": "tc-noui",
+			"input":      map[string]any{"input": addPatch},
+		},
+	})
+	if blocked, reason := unwrapBlock(noUI); !blocked || !strings.Contains(reason, "no interactive UI") {
+		t.Fatalf("expected apply_patch in read-only without UI to block, got %+v", noUI)
+	}
+	// 4. Declined -> EventToolCall blocks and no grant is recorded.
+	h.mu.Lock()
+	h.selectQueue = []any{"3. " + ApprovalOptNoTellCodexDifferently + " (esc)"}
+	h.mu.Unlock()
+	declined := h.sendRequest("ev-decline", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName":   "apply_patch",
+			"toolCallId": "tc-decline",
+			"input":      map[string]any{"input": addPatch},
+		},
+	})
+	if blocked, _ := unwrapBlock(declined); !blocked {
+		t.Fatalf("expected declined apply_patch to block, got %+v", declined)
+	}
+
+	// 5. Approved once -> applies inside workspace, then grant is consumed so a second direct call is blocked.
+	h.mu.Lock()
+	h.selectQueue = []any{"1. " + ApprovalOptYesProceed + " (y)"}
+	h.mu.Unlock()
+	approved := h.sendRequest("ev-ok-1", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName":   "apply_patch",
+			"toolCallId": "tc-ok-1",
+			"input":      map[string]any{"input": addPatch},
+		},
+	})
+	if blocked, _ := unwrapBlock(approved); blocked {
+		t.Fatalf("expected approved apply_patch gate to allow, got %+v", approved)
+	}
+	applied := h.sendRequest("apply-ok-1", map[string]any{
+		"method":       "tool_call",
+		"tool":         "apply_patch",
+		"tool_call_id": "tc-ok-1",
+		"args":         map[string]any{"input": addPatch},
+	})
+	if isErr, _ := applied["is_error"].(bool); isErr {
+		t.Fatalf("expected approved apply_patch to succeed inside workspace, got %+v", applied)
+	}
+	if raw, err := os.ReadFile(filepath.Join(ws, "inside.txt")); err != nil || string(raw) != "ok\n" {
+		t.Fatalf("inside.txt missing or wrong content: err=%v got=%q", err, string(raw))
+	}
+	// Second direct call with same patch and no new gate MUST be blocked (grant consumed).
+	second := h.sendRequest("apply-ok-2", map[string]any{
+		"method":       "tool_call",
+		"tool":         "apply_patch",
+		"tool_call_id": "tc-ok-2",
+		"args":         map[string]any{"input": addPatch},
+	})
+	if isErr, _ := second["is_error"].(bool); !isErr || !strings.Contains(fmt.Sprint(second["content"]), "read-only") {
+		t.Fatalf("expected second un-gated apply_patch to be blocked after single-use grant consumption, got %+v", second)
+	}
+
+	// 6. Outside-workspace path MUST be refused even when approved.
+	h.mu.Lock()
+	h.selectQueue = []any{"1. " + ApprovalOptYesProceed + " (y)"}
+	h.mu.Unlock()
+	approvedOut := h.sendRequest("ev-out", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName":   "apply_patch",
+			"toolCallId": "tc-out",
+			"input":      map[string]any{"input": outsidePatch},
+		},
+	})
+	if blocked, _ := unwrapBlock(approvedOut); blocked {
+		t.Fatalf("expected gate to allow before containment check, got %+v", approvedOut)
+	}
+	outsideRes := h.sendRequest("apply-out", map[string]any{
+		"method":       "tool_call",
+		"tool":         "apply_patch",
+		"tool_call_id": "tc-out",
+		"args":         map[string]any{"input": outsidePatch},
+	})
+	if isErr, _ := outsideRes["is_error"].(bool); !isErr {
+		t.Fatalf("expected outside-workspace patch to be refused even when approved, got %+v", outsideRes)
+	}
+
+	// 7. Session grant ("Yes, and don't ask again for these files") allows subsequent calls without re-prompting.
+	addPatch2 := "*** Begin Patch\n*** Add File: second.txt\n+two\n*** End Patch"
+	h.mu.Lock()
+	h.selectQueue = []any{"2. " + ApprovalOptYesDontAskSessionFiles + " (a)"}
+	h.mu.Unlock()
+	sessApproved := h.sendRequest("ev-sess-1", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName":   "apply_patch",
+			"toolCallId": "tc-sess-1",
+			"input":      map[string]any{"input": addPatch2},
+		},
+	})
+	if blocked, _ := unwrapBlock(sessApproved); blocked {
+		t.Fatalf("expected session approval to allow, got %+v", sessApproved)
+	}
+	res2 := h.sendRequest("apply-sess-1", map[string]any{
+		"method":       "tool_call",
+		"tool":         "apply_patch",
+		"tool_call_id": "tc-sess-1",
+		"args":         map[string]any{"input": addPatch2},
+	})
+	if isErr, _ := res2["is_error"].(bool); isErr {
+		t.Fatalf("expected session-approved apply_patch to succeed, got %+v", res2)
+	}
+	// Subsequent call succeeds without another prompt because session grant is active.
+	addPatch3 := "*** Begin Patch\n*** Add File: third.txt\n+three\n*** End Patch"
+	sessAgain := h.sendRequest("ev-sess-2", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventToolCall,
+		"handler_id": toolCallHandlerID,
+		"args": map[string]any{
+			"toolName":   "apply_patch",
+			"toolCallId": "tc-sess-2",
+			"input":      map[string]any{"input": addPatch3},
+		},
+	})
+	if blocked, _ := unwrapBlock(sessAgain); blocked {
+		t.Fatalf("expected active session patch grant to bypass re-prompt, got %+v", sessAgain)
+	}
+	res3 := h.sendRequest("apply-sess-2", map[string]any{
+		"method":       "tool_call",
+		"tool":         "apply_patch",
+		"tool_call_id": "tc-sess-2",
+		"args":         map[string]any{"input": addPatch3},
+	})
+	if isErr, _ := res3["is_error"].(bool); isErr {
+		t.Fatalf("expected second session-approved apply_patch to succeed, got %+v", res3)
+	}
+}

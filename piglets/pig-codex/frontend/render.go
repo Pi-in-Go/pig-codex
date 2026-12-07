@@ -450,7 +450,33 @@ func (s *codexSession) renderMainTranscriptLocked(cols int) []string {
 	out = append(out, s.renderCodexHeaderCardLocked(cols)...)
 
 	mainNodes := s.nodes[fe.RegionMain]
-	for _, n := range mainNodes {
+	for i := 0; i < len(mainNodes); i++ {
+		n := mainNodes[i]
+		// When tools are collapsed (default), fold completed thinking/tool runs that are
+		// followed by a final assistant message into upstream's "▸ Worked for <duration>" summary.
+		if !s.expandTools && isCompletedWorkNode(n.Node) {
+			j := i
+			var totalElapsed time.Duration
+			hasTool := false
+			for j < len(mainNodes) && isCompletedWorkNode(mainNodes[j].Node) {
+				if tc, ok := mainNodes[j].Node.(fe.ToolCard); ok {
+					hasTool = true
+					totalElapsed += tc.Elapsed
+				}
+				j++
+			}
+			if hasTool && j < len(mainNodes) && isAssistantMessageNode(mainNodes[j].Node) {
+				pal := s.paletteLocked()
+				summary := s.style(ansiDim+pal.fgMuted, "▸ Worked for "+formatWorkedDuration(totalElapsed))
+				if len(out) > 0 {
+					out = append(out, "")
+				}
+				out = append(out, clampLineWidth(summary, cols))
+				i = j - 1
+				continue
+			}
+		}
+
 		var block []string
 		switch v := n.Node.(type) {
 		case fe.MarkdownText:
@@ -476,6 +502,63 @@ func (s *codexSession) renderMainTranscriptLocked(cols int) []string {
 		}
 	}
 	return out
+}
+
+func isCompletedWorkNode(node fe.Node) bool {
+	switch v := node.(type) {
+	case fe.ToolCard:
+		return v.Status != fe.ToolRunning && v.Status != fe.ToolPending && !v.Expanded
+	case fe.Thinking:
+		return !v.Streaming
+	case fe.AssistantTurn:
+		// Assistant turns that contain only thinking/empty parts (no final markdown text)
+		// are folded with adjacent completed tool cards into "▸ Worked for <dur>".
+		if len(v.TerminalError) > 0 {
+			return false
+		}
+		for _, p := range v.Parts {
+			if p.Markdown != nil && strings.TrimSpace(p.Markdown.Text) != "" {
+				return false
+			}
+			if p.Thinking != nil && p.Thinking.Streaming {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func isAssistantMessageNode(node fe.Node) bool {
+	switch v := node.(type) {
+	case fe.MarkdownText:
+		return v.Role == fe.RoleAssistant
+	case fe.AssistantTurn:
+		for _, p := range v.Parts {
+			if p.Markdown != nil && strings.TrimSpace(p.Markdown.Text) != "" {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+// formatWorkedDuration formats measured elapsed duration matching upstream's
+// completion_styling_tests.rs ("<1s", "1s", "1m 0s", "2m 5s").
+func formatWorkedDuration(d time.Duration) string {
+	if d < time.Second {
+		return "<1s"
+	}
+	secs := int(d.Seconds())
+	if secs < 60 {
+		return fmt.Sprintf("%ds", secs)
+	}
+	mins := secs / 60
+	rem := secs % 60
+	return fmt.Sprintf("%dm %ds", mins, rem)
 }
 
 func (s *codexSession) shouldShowWatermarkLocked() bool {
@@ -525,11 +608,18 @@ func (s *codexSession) renderCodexHeaderCardLocked(cols int) []string {
 	titleLine := "  " + s.style(pal.fgAccent, ">_ ") + s.style(pal.fgPrimary+ansiBold, "PiG-Codex") + " " + s.style(ansiDim+pal.fgMuted, "("+version+")")
 	dirLine := "     " + s.style(ansiDim+pal.fgMuted, dir)
 
-	return []string{
+	lines := []string{
 		"",
 		tui.TruncateToWidth(titleLine, cols, "…", false),
 		tui.TruncateToWidth(dirLine, cols, "…", false),
 	}
+	// Upstream SessionHeaderHistoryCell shows "  permissions: YOLO mode" when
+	// approval_policy == never and sandbox_mode == danger-full-access (history_cell/session.rs:283,395).
+	if s.effectiveApprovalLocked() == "never" && s.effectiveSandboxLocked() == "danger-full-access" {
+		yoloLine := "  " + s.style(ansiDim+pal.fgMuted, "permissions: ") + s.style(pal.fgPlan+ansiBold, "YOLO mode")
+		lines = append(lines, tui.TruncateToWidth(yoloLine, cols, "…", false))
+	}
+	return lines
 }
 
 func (s *codexSession) relativizeCwdLocked(cwd string) string {
@@ -740,53 +830,50 @@ func (s *codexSession) renderAssistantMarkdownLocked(text string, streaming bool
 	lines := strings.Split(text, "\n")
 	var out []string
 	inCode := false
-	codeLang := ""
 
-	for _, raw := range lines {
+	for i := 0; i < len(lines); i++ {
+		raw := lines[i]
 		trimmed := strings.TrimSpace(raw)
 		if strings.HasPrefix(trimmed, "```") {
-			if !inCode {
-				inCode = true
-				codeLang = strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
-				label := "code"
-				if codeLang != "" {
-					label = codeLang
-				}
-				bar := s.style(pal.fgMuted, "  ┌─ "+label)
-				out = append(out, tui.TruncateToWidth(bar, cols, "…", false))
-			} else {
-				inCode = false
-				codeLang = ""
-				out = append(out, s.style(pal.fgMuted, "  └─"))
-			}
+			inCode = !inCode
 			continue
 		}
 
 		if inCode {
-			codeAvail := max(4, cols-4)
+			codeAvail := max(4, cols-2)
 			wrapped := tui.WrapTextWithAnsi(raw, codeAvail)
 			if len(wrapped) == 0 {
 				wrapped = []string{""}
 			}
 			for _, wl := range wrapped {
-				row := s.style(pal.fgMuted, "  │ ") + s.style(pal.fgSubtle, wl)
-				if !s.noColor {
-					row = pal.bgCodeRow + padRight(row, cols) + ansiReset
-				}
-				out = append(out, row)
+				out = append(out, "  "+s.style(pal.fgSubtle, wl))
 			}
+			continue
+		}
+
+		// Upstream Codex renders GFM tables with heavy ━━━ header rules and light ─── row rules.
+		if isMarkdownTableRow(trimmed) && i+1 < len(lines) && isMarkdownTableSeparator(strings.TrimSpace(lines[i+1])) {
+			var tableLines []string
+			tableLines = append(tableLines, trimmed)
+			j := i + 2
+			for j < len(lines) && isMarkdownTableRow(strings.TrimSpace(lines[j])) {
+				tableLines = append(tableLines, strings.TrimSpace(lines[j]))
+				j++
+			}
+			out = append(out, s.renderCodexTableLocked(tableLines, pal, cols)...)
+			i = j - 1
 			continue
 		}
 
 		if strings.HasPrefix(trimmed, "#") {
 			heading := strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
-			wrapped := tui.WrapTextWithAnsi(s.style(pal.fgPrimary+ansiBold, heading), cols)
+			wrapped := tui.WrapTextWithAnsi(s.style(pal.fgPrimary+ansiBold, stripInlineCodeTicks(heading)), cols)
 			out = append(out, wrapped...)
 			continue
 		}
 
 		if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
-			item := strings.TrimSpace(trimmed[2:])
+			item := stripInlineCodeTicks(strings.TrimSpace(trimmed[2:]))
 			bullet := s.style(pal.fgAccent, "  • ")
 			wrapped := tui.WrapTextWithAnsi(item, max(4, cols-4))
 			for idx, wl := range wrapped {
@@ -804,10 +891,11 @@ func (s *codexSession) renderAssistantMarkdownLocked(text string, streaming bool
 			continue
 		}
 
+		cleanRaw := stripInlineCodeTicks(raw)
 		// Upstream Codex prefixes the first assistant paragraph with "• ".
-		if len(out) == 0 && !strings.HasPrefix(trimmed, "|") && !strings.HasPrefix(trimmed, "#") {
+		if len(out) == 0 {
 			bullet := s.style(pal.fgPrimary, "• ")
-			wrapped := tui.WrapTextWithAnsi(raw, max(4, cols-2))
+			wrapped := tui.WrapTextWithAnsi(cleanRaw, max(4, cols-2))
 			for idx, wl := range wrapped {
 				if idx == 0 {
 					out = append(out, bullet+wl)
@@ -818,19 +906,113 @@ func (s *codexSession) renderAssistantMarkdownLocked(text string, streaming bool
 			continue
 		}
 
-		wrapped := tui.WrapTextWithAnsi(raw, cols)
+		wrapped := tui.WrapTextWithAnsi(cleanRaw, cols)
 		out = append(out, wrapped...)
 	}
 
-	if inCode {
-		out = append(out, s.style(pal.fgMuted, "  └─"))
-	}
 	if streaming {
 		cursor := s.style(pal.fgAccent, "▍")
 		if len(out) == 0 {
 			out = append(out, cursor)
 		} else {
 			out[len(out)-1] = tui.TruncateToWidth(out[len(out)-1], max(1, cols-1), "", false) + cursor
+		}
+	}
+	return out
+}
+
+func stripInlineCodeTicks(s string) string {
+	if !strings.Contains(s, "`") {
+		return s
+	}
+	return strings.ReplaceAll(s, "`", "")
+}
+
+func isMarkdownTableRow(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "|") && strings.HasSuffix(trimmed, "|") && strings.Count(trimmed, "|") >= 2
+}
+
+func isMarkdownTableSeparator(trimmed string) bool {
+	if !isMarkdownTableRow(trimmed) {
+		return false
+	}
+	inner := strings.Trim(trimmed, "|")
+	for _, cell := range strings.Split(inner, "|") {
+		c := strings.TrimSpace(cell)
+		if c == "" {
+			return false
+		}
+		for _, r := range c {
+			if r != '-' && r != ':' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func splitMarkdownTableCells(row string) []string {
+	inner := strings.Trim(strings.TrimSpace(row), "|")
+	parts := strings.Split(inner, "|")
+	out := make([]string, len(parts))
+	for i, p := range parts {
+		out[i] = stripInlineCodeTicks(strings.TrimSpace(p))
+	}
+	return out
+}
+
+func (s *codexSession) renderCodexTableLocked(rows []string, pal themePalette, cols int) []string {
+	parsed := make([][]string, len(rows))
+	numCols := 0
+	for i, r := range rows {
+		parsed[i] = splitMarkdownTableCells(r)
+		if len(parsed[i]) > numCols {
+			numCols = len(parsed[i])
+		}
+	}
+	if numCols == 0 {
+		return nil
+	}
+	widths := make([]int, numCols)
+	for _, r := range parsed {
+		for c := 0; c < len(r); c++ {
+			if w := tui.VisibleWidth(r[c]); w > widths[c] {
+				widths[c] = w
+			}
+		}
+	}
+	for c := range widths {
+		if widths[c] < 3 {
+			widths[c] = 3
+		}
+	}
+	formatRule := func(ch string) string {
+		parts := make([]string, numCols)
+		for c, w := range widths {
+			parts[c] = strings.Repeat(ch, w+2)
+		}
+		return clampLineWidth("  "+s.style(pal.fgBorder, strings.Join(parts, "  ")), cols)
+	}
+	formatRow := func(r []string, style string) string {
+		parts := make([]string, numCols)
+		for c, w := range widths {
+			val := ""
+			if c < len(r) {
+				val = r[c]
+			}
+			cell := " " + padRight(val, w) + " "
+			parts[c] = s.style(style, cell)
+		}
+		return clampLineWidth("  "+strings.Join(parts, "  "), cols)
+	}
+
+	var out []string
+	out = append(out, formatRow(parsed[0], pal.fgPrimary+ansiBold))
+	out = append(out, formatRule("━"))
+	for i := 1; i < len(parsed); i++ {
+		out = append(out, formatRow(parsed[i], pal.fgSubtle))
+		if i+1 < len(parsed) {
+			out = append(out, formatRule("─"))
 		}
 	}
 	return out
@@ -875,6 +1057,12 @@ func (s *codexSession) renderAssistantTurnLocked(turn fe.AssistantTurn, cols int
 
 func (s *codexSession) renderToolCardLocked(card fe.ToolCard, cols int) []string {
 	pal := s.paletteLocked()
+	isRunning := card.Status == fe.ToolRunning || card.Status == fe.ToolPending
+	title := formatCodexToolTitle(card)
+	if isRunning {
+		runningTitle := formatCodexRunningToolTitle(card)
+		return []string{clampLineWidth("    "+s.style(pal.fgMuted, "▸ ")+s.style(pal.fgPrimary, runningTitle), cols)}
+	}
 	bullet := s.style(pal.fgAccent, "•")
 	switch card.Status {
 	case fe.ToolDone:
@@ -883,12 +1071,8 @@ func (s *codexSession) renderToolCardLocked(card fe.ToolCard, cols int) []string
 		bullet = s.style(pal.fgError, "•")
 	case fe.ToolCancelled:
 		bullet = s.style(pal.fgWarning, "•")
-	case fe.ToolRunning, fe.ToolPending:
-		frame := defaultSpinnerFrames[s.spinnerTick%len(defaultSpinnerFrames)]
-		bullet = s.style(pal.fgAccent, frame)
 	}
 
-	title := formatCodexToolTitle(card)
 	diffStats := ""
 	if card.Diff != nil && strings.TrimSpace(card.Diff.Text) != "" {
 		adds, dels := countDiffChanges(card.Diff.Text)
@@ -1076,6 +1260,27 @@ func formatCodexToolTitle(card fe.ToolCard) string {
 	return "Tool"
 }
 
+func formatCodexRunningToolTitle(card fe.ToolCard) string {
+	name := strings.ToLower(strings.TrimSpace(card.Name))
+	switch name {
+	case "bash", "shell", "exec", "run_command", "shell_command", "exec_command":
+		if cmd := firstArgString(card.Arguments, "command", "cmd"); cmd != "" {
+			return "Running " + oneLine(cmd)
+		}
+		if card.Header != "" {
+			return "Running " + strings.TrimPrefix(strings.TrimSpace(card.Header), "$ ")
+		}
+		return "Running command"
+	case "edit", "write", "apply_patch", "patch":
+		if p := firstArgString(card.Arguments, "path", "file_path", "file"); p != "" {
+			return "Editing " + p
+		}
+		return "Editing file"
+	default:
+		return formatCodexToolTitle(card)
+	}
+}
+
 func firstArgString(args map[string]any, keys ...string) string {
 	for _, k := range keys {
 		if v, ok := args[k].(string); ok && strings.TrimSpace(v) != "" {
@@ -1127,6 +1332,21 @@ func (s *codexSession) renderToastLocked(toast fe.Toast, cols int) []string {
 	}
 	if strings.TrimSpace(text) == "" {
 		return nil
+	}
+	if strings.HasPrefix(text, "✔ ") {
+		body := strings.TrimPrefix(text, "✔ ")
+		badge := s.style(pal.fgSuccess+ansiBold, "✔ ")
+		avail := max(4, cols-2)
+		wrapped := tui.WrapTextWithAnsi(body, avail)
+		out := make([]string, 0, len(wrapped))
+		for i, wl := range wrapped {
+			if i == 0 {
+				out = append(out, badge+s.style(pal.fgPrimary, wl))
+			} else {
+				out = append(out, "  "+s.style(pal.fgPrimary, wl))
+			}
+		}
+		return out
 	}
 	badge := s.style(color+ansiBold, "• ")
 	if toast.Level == fe.ToastError {
@@ -1268,8 +1488,8 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 			remaining -= len(drawer)
 		}
 	}
-	// Plan card above composer when plan is non-empty and we have room.
-	if len(s.codexState.Plan) > 0 && remaining >= 3 {
+	// Plan card above composer when plan is non-empty and either actively running or in Plan Mode.
+	if len(s.codexState.Plan) > 0 && (working != nil || s.codexState.PlanMode) && remaining >= 3 {
 		planBox := s.renderPlanCardLocked(cols, min(remaining, 8))
 		if len(planBox) <= remaining {
 			prefix = append(prefix, planBox...)
@@ -2329,7 +2549,7 @@ func (s *codexSession) effectiveModelLocked() string {
 	if s.lastFooter != nil && s.lastFooter.Model != "" {
 		return s.lastFooter.Model
 	}
-	return "gpt-5.3-codex"
+	return ""
 }
 
 func (s *codexSession) effectiveEffortLocked() string {

@@ -396,6 +396,10 @@ type testHost struct {
 }
 
 func startExtensionHarness(t *testing.T, cwd string) (*testHost, func()) {
+	return startExtensionHarnessMode(t, cwd, "tui", true)
+}
+
+func startExtensionHarnessMode(t *testing.T, cwd, mode string, hasUI bool) (*testHost, func()) {
 	t.Helper()
 	if os.Getenv("PIG_CODING_AGENT_DIR") == "" {
 		t.Setenv("PIG_CODING_AGENT_DIR", t.TempDir())
@@ -443,11 +447,11 @@ func startExtensionHarness(t *testing.T, cwd string) (*testHost, func()) {
 	// Send ready frame in TUI mode.
 	readyPayload, _ := json.Marshal(map[string]any{
 		"cwd":    cwd,
-		"mode":   "tui",
+		"mode":   mode,
 		"width":  120,
 		"height": 40,
 		"state": map[string]any{
-			"hasUI": true,
+			"hasUI": hasUI,
 			"model": map[string]any{"id": "gpt-5-codex", "provider": "openai"},
 		},
 	})

@@ -230,7 +230,8 @@ func TestPlanBoxRenderingAndCollapseToggle(t *testing.T) {
 	cs, _ := openTestSession(t, 88, 24, nil)
 
 	state := CodexState{
-		Model: "gpt-5.3-codex",
+		Model:    "gpt-5.3-codex",
+		PlanMode: true,
 		Plan: []PlanStep{
 			{Step: "Inspect repository", Status: "completed"},
 			{Step: "Implement frontend", Status: "in_progress"},
@@ -1605,5 +1606,98 @@ func TestQueuedMessagesPreviewFromCodexState(t *testing.T) {
 		if !strings.Contains(plain, want) {
 			t.Errorf("queued messages preview missing %q in:\n%s", want, plain)
 		}
+	}
+}
+
+// TestApprovalShortcutKeysAndWorkedForMarkdownParity verifies real (y)/(p)/(a)/(esc)
+// shortcut routing via Env.Act, collapsed "▸ Worked for <dur>" folding, borderless
+// code blocks, and Unicode ━━━/─── table rendering.
+func TestApprovalShortcutKeysAndWorkedForMarkdownParity(t *testing.T) {
+	var acts []fe.Action
+	var buf bytes.Buffer
+	sess, err := New().Open(fe.Env{
+		Out:     &buf,
+		Columns: 100,
+		Getenv:  func(k string) string { return "" },
+		Act:     func(a fe.Action) { acts = append(acts, a) },
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	cs := sess.(*codexSession)
+	defer cs.Close()
+
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{{
+			Kind:   fe.Insert,
+			Region: fe.RegionDock,
+			ID:     "selector.exec",
+			Index:  0,
+			Node: fe.Selector{
+				Title:    "Would you like to run the following command?\nEnvironment: local\n$ git status",
+				Selected: "1",
+				Items: []fe.SelectorItem{
+					{ID: "1", Label: "1. Yes, proceed (y)"},
+					{ID: "2", Label: "2. Yes, and don't ask again for commands that start with `git status` (p)"},
+					{ID: "3", Label: "3. No, and tell Codex what to do differently (esc)"},
+				},
+			},
+		}},
+	})
+	if !cs.HandleInput("p") || len(acts) != 1 || acts[0].Kind != fe.Choose || acts[0].Item != "2" {
+		t.Fatalf("expected 'p' shortcut to choose item 2, got acts=%+v", acts)
+	}
+	if !cs.HandleInput("y") || len(acts) != 2 || acts[1].Kind != fe.Choose || acts[1].Item != "1" {
+		t.Fatalf("expected 'y' shortcut to choose item 1, got acts=%+v", acts)
+	}
+	// Key 'a' is NOT offered in this prompt (only (y), (p), (esc)) -> must do nothing.
+	if cs.HandleInput("a") || len(acts) != 2 {
+		t.Fatalf("expected unoffered 'a' shortcut to do nothing, got acts=%+v", acts)
+	}
+	if !cs.HandleInput("\x1b") || len(acts) != 3 || acts[2].Kind != fe.Dismiss || acts[2].Node != "selector.exec" {
+		t.Fatalf("expected Esc to dismiss selector.exec, got acts=%+v", acts)
+	}
+
+	// Effective model must be empty (not a hardcoded literal) when neither CodexState nor Footer set one.
+	csNoModel, _ := openTestSession(t, 100, 28, map[string]string{"HOME": "/home/tester"})
+	csNoModel.mu.Lock()
+	if m := csNoModel.effectiveModelLocked(); m != "" {
+		csNoModel.mu.Unlock()
+		t.Fatalf("expected empty effectiveModelLocked without host/state model, got %q", m)
+	}
+	// YOLO header line appears only when approval_policy=never AND sandbox_mode=danger-full-access.
+	csNoModel.codexState.ApprovalPolicy = "never"
+	csNoModel.codexState.SandboxMode = "danger-full-access"
+	yoloHeader := tui.StripTerminalSequences(strings.Join(csNoModel.renderCodexHeaderCardLocked(100), "\n"))
+	csNoModel.codexState.SandboxMode = "workspace-write"
+	safeHeader := tui.StripTerminalSequences(strings.Join(csNoModel.renderCodexHeaderCardLocked(100), "\n"))
+	csNoModel.mu.Unlock()
+	if !strings.Contains(yoloHeader, "permissions: YOLO mode") {
+		t.Errorf("expected YOLO header line for never+danger-full-access, got:\n%s", yoloHeader)
+	}
+	if strings.Contains(safeHeader, "YOLO mode") {
+		t.Errorf("unexpected YOLO header line for never+workspace-write:\n%s", safeHeader)
+	}
+	// Collapsed "▸ Worked for <dur>" folding + borderless code + Unicode table.
+	cs2, _ := openTestSession(t, 100, 28, map[string]string{"HOME": "/home/tester"})
+	_ = cs2.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionMain, ID: "u1", Index: 0, Node: fe.MarkdownText{Role: fe.RoleUser, Text: "inspect"}},
+			{Kind: fe.Insert, Region: fe.RegionMain, ID: "tc1", Index: 1, Node: fe.ToolCard{Name: "exec_command", Status: fe.ToolDone, Elapsed: 350 * time.Millisecond}},
+			{Kind: fe.Insert, Region: fe.RegionMain, ID: "a1", Index: 2, Node: fe.MarkdownText{Role: fe.RoleAssistant, Text: "Done:\n\n```go\nfmt.Println(1)\n```\n\n| Step | Status |\n|---|---|\n| Inspect | done |\n| Patch | done |"}},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Sendable: true}},
+		},
+	})
+	cs2.mu.Lock()
+	lines, _, _, _ := cs2.renderFrameLocked(100, 28)
+	cs2.mu.Unlock()
+	plain := tui.StripTerminalSequences(strings.Join(lines, "\n"))
+	for _, want := range []string{"▸ Worked for <1s", "• Done:", "  fmt.Println(1)", "━", "─", "Inspect", "done"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("rendered turn missing %q in:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "┌─") || strings.Contains(plain, "└─") {
+		t.Errorf("expected borderless code block, got:\n%s", plain)
 	}
 }
