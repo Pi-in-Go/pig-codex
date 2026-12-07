@@ -1132,10 +1132,10 @@ func (s *codexRuntime) cmdReview(ctx sdk.Context, args string) error {
 func (s *codexRuntime) cmdPS(ctx sdk.Context) error {
 	sessions := s.execMgr.list()
 	if len(sessions) == 0 {
-		return sendCommandOutput(ctx, "Background terminals\n  • No background terminals running.")
+		return sendCommandOutput(ctx, "/ps\n\nBackground terminals\n\n  • No background terminals running.")
 	}
 	var b strings.Builder
-	b.WriteString("Background terminals\n")
+	b.WriteString("/ps\n\nBackground terminals\n")
 	for _, info := range sessions {
 		state := "running"
 		if !info.Running {

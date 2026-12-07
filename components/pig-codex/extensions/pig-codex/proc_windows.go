@@ -2,7 +2,10 @@
 
 package pigcodex
 
-import "os/exec"
+import (
+	"os"
+	"os/exec"
+)
 
 func configureProcGroup(cmd *exec.Cmd) {
 	// Windows relies on exec.CommandContext's default process termination.
@@ -14,4 +17,9 @@ func killProcGroup(cmd *exec.Cmd) error {
 		return nil
 	}
 	return cmd.Process.Kill()
+}
+
+func fileIdentity(info os.FileInfo) (uint64, uint64, bool) {
+	_ = info
+	return 0, 0, false
 }

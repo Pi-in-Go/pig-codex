@@ -799,8 +799,8 @@ func (s *codexSession) renderRawLinesLocked(id string, node fe.Lines, cols int) 
 			isCodexOutput = true
 			continue
 		}
-		if isCodexOutput && strings.HasPrefix(line, " ") {
-			line = strings.TrimPrefix(line, " ")
+		if isCodexOutput {
+			line = stripLeadingSingleSpaceANSI(line)
 		}
 		wrapped := tui.WrapTextWithAnsi(line, cols)
 		if len(wrapped) == 0 {
@@ -810,6 +810,30 @@ func (s *codexSession) renderRawLinesLocked(id string, node fe.Lines, cols int) 
 		}
 	}
 	return out
+}
+
+// stripLeadingSingleSpaceANSI removes one leading space character from a line
+// that may begin with ANSI SGR escape sequences (PiG's custom message box adds
+// a 1-space left padding inside the ANSI style).
+func stripLeadingSingleSpaceANSI(line string) string {
+	if strings.HasPrefix(line, " ") {
+		return line[1:]
+	}
+	i := 0
+	for i < len(line) && line[i] == '\x1b' && i+1 < len(line) && line[i+1] == '[' {
+		j := i + 2
+		for j < len(line) && !((line[j] >= 'A' && line[j] <= 'Z') || (line[j] >= 'a' && line[j] <= 'z')) {
+			j++
+		}
+		if j >= len(line) {
+			return line
+		}
+		i = j + 1
+	}
+	if i < len(line) && line[i] == ' ' {
+		return line[:i] + line[i+1:]
+	}
+	return line
 }
 
 func (s *codexSession) renderMarkdownTextLocked(node fe.MarkdownText, cols int) []string {

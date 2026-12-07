@@ -192,6 +192,209 @@ type seatbeltParam struct {
 	Value string
 }
 
+// BwrapSyntheticMountKind mirrors codex-rs/linux-sandbox/src/bwrap.rs:148-151.
+type BwrapSyntheticMountKind int
+
+const (
+	BwrapSyntheticEmptyFile BwrapSyntheticMountKind = iota
+	BwrapSyntheticEmptyDirectory
+)
+
+type bwrapFileIdentity struct {
+	Dev uint64
+	Ino uint64
+}
+
+// SyntheticMountTarget tracks a host-side mountpoint that bubblewrap may create
+// while masking a missing or transient-empty protected path, matching
+// codex-rs/linux-sandbox/src/bwrap.rs:154-226.
+type SyntheticMountTarget struct {
+	Path        string
+	Kind        BwrapSyntheticMountKind
+	preExisting *bwrapFileIdentity
+}
+
+// NewMissingSyntheticFileTarget creates a target for a non-existent path masked
+// via --ro-bind-data of /dev/null.
+func NewMissingSyntheticFileTarget(path string) SyntheticMountTarget {
+	return SyntheticMountTarget{Path: path, Kind: BwrapSyntheticEmptyFile}
+}
+
+// NewMissingSyntheticDirTarget creates a target for a non-existent protected
+// metadata path masked via --perms 555 --tmpfs <p> --remount-ro <p>.
+func NewMissingSyntheticDirTarget(path string) SyntheticMountTarget {
+	return SyntheticMountTarget{Path: path, Kind: BwrapSyntheticEmptyDirectory}
+}
+
+// NewExistingEmptySyntheticTarget records a pre-existing empty file or empty
+// directory's (dev, ino) so cleanup will not delete it if it is still the same
+// inode after bwrap exits (bwrap.rs:179-193).
+func NewExistingEmptySyntheticTarget(path string, kind BwrapSyntheticMountKind, info os.FileInfo) SyntheticMountTarget {
+	t := SyntheticMountTarget{Path: path, Kind: kind}
+	if dev, ino, ok := fileIdentity(info); ok {
+		t.preExisting = &bwrapFileIdentity{Dev: dev, Ino: ino}
+	}
+	return t
+}
+
+// ShouldRemoveAfterBwrap reports whether cleanup may remove the host path
+// after bwrap exits, matching bwrap.rs:207-225.
+func (t SyntheticMountTarget) ShouldRemoveAfterBwrap(info os.FileInfo) bool {
+	switch t.Kind {
+	case BwrapSyntheticEmptyFile:
+		if !info.Mode().IsRegular() || info.Size() != 0 {
+			return false
+		}
+	case BwrapSyntheticEmptyDirectory:
+		if !info.IsDir() {
+			return false
+		}
+	}
+	if t.preExisting != nil {
+		dev, ino, ok := fileIdentity(info)
+		if !ok {
+			return false
+		}
+		return dev != t.preExisting.Dev || ino != t.preExisting.Ino
+	}
+	return true
+}
+
+// BwrapCommandSpec holds bubblewrap argv plus extra files (--ro-bind-data fds)
+// and synthetic mount targets that must be cleaned up once bwrap exits.
+type BwrapCommandSpec struct {
+	Args                  []string
+	ExtraFiles            []*os.File
+	SyntheticMountTargets []SyntheticMountTarget
+}
+
+// CloseExtraFiles closes any /dev/null fds opened for --ro-bind-data.
+func (s *BwrapCommandSpec) CloseExtraFiles() {
+	if s == nil {
+		return
+	}
+	for _, f := range s.ExtraFiles {
+		if f != nil {
+			_ = f.Close()
+		}
+	}
+	s.ExtraFiles = nil
+}
+
+var (
+	syntheticMountMu     sync.Mutex
+	syntheticMountActive = map[string]int{}
+)
+
+// RegisterSyntheticMountTargets increments in-process reference counts for each
+// synthetic target so concurrent bwrap executions wait until the last owner
+// exits before removing host mountpoints (mirroring linux_run_main.rs:912-1064).
+func RegisterSyntheticMountTargets(targets []SyntheticMountTarget) []SyntheticMountTarget {
+	if len(targets) == 0 {
+		return nil
+	}
+	syntheticMountMu.Lock()
+	defer syntheticMountMu.Unlock()
+	registered := make([]SyntheticMountTarget, len(targets))
+	for i, t := range targets {
+		// If another active bwrap already owns this synthetic path, treat an
+		// observed pre-existing empty target as synthetic so the last owner
+		// cleans it up (linux_run_main.rs:929-944).
+		if t.preExisting != nil && syntheticMountActive[t.Path] > 0 {
+			t.preExisting = nil
+		}
+		syntheticMountActive[t.Path]++
+		registered[i] = t
+	}
+	return registered
+}
+
+// CleanupSyntheticMountTargets decrements reference counts and removes any
+// host-side empty file or empty directory mountpoint that bwrap created,
+// preserving real pre-existing paths and non-empty files/directories
+// (matching codex-rs/linux-sandbox/src/linux_run_main.rs:1035-1098).
+func CleanupSyntheticMountTargets(targets []SyntheticMountTarget) {
+	if len(targets) == 0 {
+		return
+	}
+	syntheticMountMu.Lock()
+	defer syntheticMountMu.Unlock()
+	for i := len(targets) - 1; i >= 0; i-- {
+		p := targets[i].Path
+		if n := syntheticMountActive[p]; n > 1 {
+			syntheticMountActive[p] = n - 1
+		} else {
+			delete(syntheticMountActive, p)
+		}
+	}
+	for i := len(targets) - 1; i >= 0; i-- {
+		t := targets[i]
+		if syntheticMountActive[t.Path] > 0 {
+			continue
+		}
+		removeSyntheticMountTarget(t)
+	}
+}
+
+func removeSyntheticMountTarget(t SyntheticMountTarget) {
+	info, err := os.Lstat(t.Path)
+	if err != nil {
+		return
+	}
+	if !t.ShouldRemoveAfterBwrap(info) {
+		return
+	}
+	switch t.Kind {
+	case BwrapSyntheticEmptyFile:
+		_ = os.Remove(t.Path)
+	case BwrapSyntheticEmptyDirectory:
+		// os.Remove only removes an empty directory (ENOTEMPTY is ignored).
+		_ = os.Remove(t.Path)
+	}
+}
+
+func isProtectedMetadataName(name string) bool {
+	for _, n := range protectedMetadataNames {
+		if name == n {
+			return true
+		}
+	}
+	return false
+}
+
+func dirIsEmpty(path string) bool {
+	entries, err := os.ReadDir(path)
+	return err == nil && len(entries) == 0
+}
+
+func findFirstNonExistentComponent(targetPath string) string {
+	clean := filepath.Clean(targetPath)
+	if !filepath.IsAbs(clean) {
+		return ""
+	}
+	parts := strings.Split(strings.TrimPrefix(clean, string(filepath.Separator)), string(filepath.Separator))
+	cur := string(filepath.Separator)
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		if _, err := os.Lstat(cur); os.IsNotExist(err) {
+			return cur
+		}
+	}
+	return ""
+}
+
+func isWithinPaths(path string, roots []string) bool {
+	for _, r := range roots {
+		if path == r || strings.HasPrefix(path, r+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
 type writableRootSpec struct {
 	Root              string
 	ExcludedSubpaths  []string
@@ -330,85 +533,192 @@ func buildSeatbeltWritePolicy(roots []writableRootSpec) (string, []seatbeltParam
 }
 
 // BuildBwrapArgs builds Linux bubblewrap arguments mirroring
-// codex-rs/linux-sandbox/src/bwrap.rs:334-396:
-//   - --new-session --die-with-parent
-//   - --ro-bind / /  --dev /dev  --proc /proc
-//   - workspace-write: --bind <root> <root> for workspace + temp dirs, then
-//     --ro-bind <subpath> <subpath> for existing .git / .agents / .codex / .aws
-//   - --unshare-user --unshare-pid --unshare-ipc
-//   - --unshare-net when NetworkAccess is false
-//   - --cap-drop ALL -- <innerCmd...>
+// codex-rs/linux-sandbox/src/bwrap.rs:334-396 and 1130-1235.
 func BuildBwrapArgs(cfg ExecSandboxConfig, innerCmd []string) ([]string, error) {
+	spec, err := BuildBwrapCommand(cfg, innerCmd)
+	if err != nil {
+		return nil, err
+	}
+	spec.CloseExtraFiles()
+	return spec.Args, nil
+}
+
+// BuildBwrapCommand builds Linux bubblewrap arguments together with any
+// ExtraFiles needed for --ro-bind-data and SyntheticMountTargets that must be
+// cleaned up after bwrap exits (codex-rs/linux-sandbox/src/bwrap.rs:1130-1235).
+func BuildBwrapCommand(cfg ExecSandboxConfig, innerCmd []string) (*BwrapCommandSpec, error) {
 	if len(innerCmd) == 0 {
 		return nil, fmt.Errorf("bwrap requires a command to execute")
 	}
-	args := []string{
-		"--new-session",
-		"--die-with-parent",
-		"--ro-bind", "/", "/",
-		"--dev", "/dev",
-		"--proc", "/proc",
+	spec := &BwrapCommandSpec{
+		Args: []string{
+			"--new-session",
+			"--die-with-parent",
+			"--ro-bind", "/", "/",
+			"--dev", "/dev",
+			"--proc", "/proc",
+		},
 	}
 	if cfg.Mode == SandboxWorkspaceWrite {
 		roots := workspaceWritableRoots(cfg.WorkspaceRoot, cfg.Workdir)
-		// Bind writable roots first, then re-apply read-only binds on protected subpaths.
-		var roSubpaths []string
+		// Bind writable roots first, then re-apply read-only binds/masks on
+		// protected subpaths.
+		var (
+			allowedWritePaths []string
+			roSubpaths        []string
+			seenSub           = map[string]bool{}
+		)
 		for _, r := range roots {
 			if _, err := os.Stat(r.Root); err == nil {
-				args = append(args, "--bind", r.Root, r.Root)
-				roSubpaths = append(roSubpaths, r.ExcludedSubpaths...)
+				spec.Args = append(spec.Args, "--bind", r.Root, r.Root)
+				allowedWritePaths = append(allowedWritePaths, r.Root)
+				for _, sub := range r.ExcludedSubpaths {
+					if !seenSub[sub] {
+						seenSub[sub] = true
+						roSubpaths = append(roSubpaths, sub)
+					}
+				}
 			}
 		}
 		sort.Strings(roSubpaths)
 		for _, sub := range roSubpaths {
-			if _, err := os.Stat(sub); err == nil {
-				args = append(args, "--ro-bind", sub, sub)
+			if err := appendBwrapReadOnlySubpathArgs(spec, sub, allowedWritePaths); err != nil {
+				spec.CloseExtraFiles()
+				return nil, err
 			}
 		}
 	}
-	args = append(args, "--unshare-user", "--unshare-pid", "--unshare-ipc")
+	spec.Args = append(spec.Args, "--unshare-user", "--unshare-pid", "--unshare-ipc")
 	if !cfg.NetworkAccess {
-		args = append(args, "--unshare-net")
+		spec.Args = append(spec.Args, "--unshare-net")
 	}
 	if wd := normalizeSandboxPath(cfg.Workdir); wd != "" {
-		args = append(args, "--chdir", wd)
+		spec.Args = append(spec.Args, "--chdir", wd)
 	}
-	args = append(args, "--cap-drop", "ALL", "--")
-	args = append(args, innerCmd...)
-	return args, nil
+	spec.Args = append(spec.Args, "--cap-drop", "ALL", "--")
+	spec.Args = append(spec.Args, innerCmd...)
+	return spec, nil
+}
+
+// appendBwrapReadOnlySubpathArgs ports codex-rs/linux-sandbox/src/bwrap.rs:1131-1235.
+func appendBwrapReadOnlySubpathArgs(spec *BwrapCommandSpec, subpath string, allowedWritePaths []string) error {
+	if !isWithinPaths(subpath, allowedWritePaths) {
+		return nil
+	}
+	// Check for a transient empty protected metadata path (bwrap.rs:1137-1152, 1332-1347).
+	if isProtectedMetadataName(filepath.Base(subpath)) {
+		if info, err := os.Lstat(subpath); err == nil {
+			if info.Mode().IsRegular() && info.Size() == 0 {
+				if err := appendBwrapEmptyFileBindData(spec, subpath); err != nil {
+					return err
+				}
+				spec.SyntheticMountTargets = append(spec.SyntheticMountTargets,
+					NewExistingEmptySyntheticTarget(subpath, BwrapSyntheticEmptyFile, info))
+				return nil
+			}
+			if info.IsDir() && dirIsEmpty(subpath) {
+				appendBwrapEmptyDirectoryArgs(spec, subpath)
+				spec.SyntheticMountTargets = append(spec.SyntheticMountTargets,
+					NewExistingEmptySyntheticTarget(subpath, BwrapSyntheticEmptyDirectory, info))
+				return nil
+			}
+		}
+	}
+	if _, err := os.Lstat(subpath); os.IsNotExist(err) {
+		firstMissing := findFirstNonExistentComponent(subpath)
+		if firstMissing != "" && isWithinPaths(firstMissing, allowedWritePaths) {
+			return appendBwrapMissingReadOnlySubpathArgs(spec, firstMissing)
+		}
+		return nil
+	}
+	spec.Args = append(spec.Args, "--ro-bind", subpath, subpath)
+	return nil
+}
+
+func appendBwrapEmptyDirectoryArgs(spec *BwrapCommandSpec, path string) {
+	spec.Args = append(spec.Args, "--perms", "555", "--tmpfs", path, "--remount-ro", path)
+}
+
+func appendBwrapEmptyFileBindData(spec *BwrapCommandSpec, path string) error {
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		return fmt.Errorf("open %s for bwrap --ro-bind-data: %w", os.DevNull, err)
+	}
+	// Go assigns ExtraFiles[i] to child fd 3+i.
+	fd := 3 + len(spec.ExtraFiles)
+	spec.ExtraFiles = append(spec.ExtraFiles, f)
+	spec.Args = append(spec.Args, "--ro-bind-data", fmt.Sprintf("%d", fd), path)
+	return nil
+}
+
+func appendBwrapMissingReadOnlySubpathArgs(spec *BwrapCommandSpec, path string) error {
+	if isProtectedMetadataName(filepath.Base(path)) {
+		appendBwrapEmptyDirectoryArgs(spec, path)
+		spec.SyntheticMountTargets = append(spec.SyntheticMountTargets, NewMissingSyntheticDirTarget(path))
+		return nil
+	}
+	if err := appendBwrapEmptyFileBindData(spec, path); err != nil {
+		return err
+	}
+	spec.SyntheticMountTargets = append(spec.SyntheticMountTargets, NewMissingSyntheticFileTarget(path))
+	return nil
 }
 
 // wrapCommandWithOSSandbox wraps an inner command argv with the host's OS
 // sandbox when cfg.Mode is read-only or workspace-write and !cfg.Bypass.
 // Returns (program, args, sandboxed, err).
-func wrapCommandWithOSSandbox(cfg ExecSandboxConfig, innerCmd []string) (string, []string, bool, error) {
+// wrappedSandboxCmd describes a sandbox-wrapped command together with any
+// ExtraFiles and cleanup hook that must run after the child exits.
+type wrappedSandboxCmd struct {
+	Program    string
+	Args       []string
+	ExtraFiles []*os.File
+	Sandboxed  bool
+	Cleanup    func()
+}
+
+func wrapCommandWithOSSandbox(cfg ExecSandboxConfig, innerCmd []string) (wrappedSandboxCmd, error) {
 	if len(innerCmd) == 0 {
-		return "", nil, false, fmt.Errorf("empty command")
+		return wrappedSandboxCmd{}, fmt.Errorf("empty command")
 	}
 	if cfg.Bypass || cfg.Mode == SandboxDangerFullAccess || cfg.Mode == "" {
-		return innerCmd[0], innerCmd[1:], false, nil
+		return wrappedSandboxCmd{Program: innerCmd[0], Args: innerCmd[1:]}, nil
 	}
 	switch DetectOSSandboxBackend() {
 	case OSSandboxSeatbelt:
 		sbArgs, err := BuildSeatbeltArgs(cfg, innerCmd)
 		if err != nil {
-			return "", nil, false, err
+			return wrappedSandboxCmd{}, err
 		}
-		return macosSeatbeltExecutable, sbArgs, true, nil
+		return wrappedSandboxCmd{Program: macosSeatbeltExecutable, Args: sbArgs, Sandboxed: true}, nil
 	case OSSandboxBwrap:
-		bwrapArgs, err := BuildBwrapArgs(cfg, innerCmd)
+		spec, err := BuildBwrapCommand(cfg, innerCmd)
 		if err != nil {
-			return "", nil, false, err
+			return wrappedSandboxCmd{}, err
 		}
 		prog := osSandboxBwrapPath
 		if prog == "" {
 			prog = "bwrap"
 		}
-		return prog, bwrapArgs, true, nil
+		registered := RegisterSyntheticMountTargets(spec.SyntheticMountTargets)
+		var cleanupOnce sync.Once
+		cleanup := func() {
+			cleanupOnce.Do(func() {
+				spec.CloseExtraFiles()
+				CleanupSyntheticMountTargets(registered)
+			})
+		}
+		return wrappedSandboxCmd{
+			Program:    prog,
+			Args:       spec.Args,
+			ExtraFiles: spec.ExtraFiles,
+			Sandboxed:  true,
+			Cleanup:    cleanup,
+		}, nil
 	default:
 		// No OS sandbox available: caller's policy layer has already enforced fail-closed
 		// prompting (on-request / on-failure) or denial (never).
-		return innerCmd[0], innerCmd[1:], false, nil
+		return wrappedSandboxCmd{Program: innerCmd[0], Args: innerCmd[1:]}, nil
 	}
 }
 

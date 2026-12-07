@@ -262,13 +262,22 @@ func (m *execManager) start(ctx context.Context, workdir, command string, yieldM
 		}
 		innerArgv = []string{shell, flag, command}
 	}
-	var cmd *exec.Cmd
+	var (
+		cmd            *exec.Cmd
+		sandboxCleanup func()
+		extraFiles     []*os.File
+	)
 	if opt.Sandbox != nil {
-		prog, sbArgs, _, sbErr := wrapCommandWithOSSandbox(*opt.Sandbox, innerArgv)
+		wrapped, sbErr := wrapCommandWithOSSandbox(*opt.Sandbox, innerArgv)
 		if sbErr != nil {
 			return ExecOutputResult{}, fmt.Errorf("prepare sandbox: %w", sbErr)
 		}
-		cmd = exec.Command(prog, sbArgs...)
+		cmd = exec.Command(wrapped.Program, wrapped.Args...)
+		if len(wrapped.ExtraFiles) > 0 {
+			cmd.ExtraFiles = wrapped.ExtraFiles
+			extraFiles = wrapped.ExtraFiles
+		}
+		sandboxCleanup = wrapped.Cleanup
 	} else {
 		cmd = exec.Command(innerArgv[0], innerArgv[1:]...)
 	}
@@ -294,6 +303,9 @@ func (m *execManager) start(ctx context.Context, workdir, command string, yieldM
 		cmd.Cancel = nil // Managed explicitly via killProcGroup on /stop or shutdown.
 		pStdin, err := cmd.StdinPipe()
 		if err != nil {
+			if sandboxCleanup != nil {
+				sandboxCleanup()
+			}
 			return ExecOutputResult{}, fmt.Errorf("open stdin pipe: %w", err)
 		}
 		stdin = pStdin
@@ -322,7 +334,15 @@ func (m *execManager) start(ctx context.Context, workdir, command string, yieldM
 		if stdin != nil {
 			_ = stdin.Close()
 		}
+		if sandboxCleanup != nil {
+			sandboxCleanup()
+		}
 		return ExecOutputResult{}, fmt.Errorf("start command: %w", err)
+	}
+	for _, f := range extraFiles {
+		if f != nil {
+			_ = f.Close()
+		}
 	}
 	if ptySlave != nil {
 		_ = ptySlave.Close()
@@ -352,6 +372,9 @@ func (m *execManager) start(ctx context.Context, workdir, command string, yieldM
 
 	go func() {
 		waitErr := cmd.Wait()
+		if sandboxCleanup != nil {
+			sandboxCleanup()
+		}
 		if ptyMaster != nil {
 			// Give the reader a brief moment to drain final PTY bytes before closing.
 			select {
