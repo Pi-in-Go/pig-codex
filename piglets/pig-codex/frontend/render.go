@@ -2,15 +2,15 @@ package frontend
 
 import (
 	"fmt"
+	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
+	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
 	"io"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
-
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
 )
 
 var (
@@ -2879,11 +2879,14 @@ func (s *codexSession) renderStatuslineSelectorLocked(sel fe.Selector, cols, max
 	pal := s.paletteLocked()
 	titleLines := strings.Split(strings.TrimSpace(sel.Title), "\n")
 	heading := titleLines[0]
+	isTitle := heading == "Configure Terminal Title"
 	sub := "Select which items to display in the status line."
-	if len(titleLines) > 1 {
+	if isTitle {
+		sub = "Select which items to display in the terminal title."
+	}
+	if len(titleLines) > 1 && strings.TrimSpace(titleLines[1]) != "" {
 		sub = titleLines[1]
 	}
-	isTitle := heading == "Configure Terminal Title"
 	out := []string{
 		clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, heading), cols),
 		clampLineWidth("  "+s.style(pal.fgSubtle, sub), cols),
@@ -2891,7 +2894,12 @@ func (s *codexSession) renderStatuslineSelectorLocked(sel fe.Selector, cols, max
 		clampLineWidth("  "+s.style(pal.fgMuted, "Type to search"), cols),
 		"",
 	}
-	maxItems := max(1, min(8, min(len(sel.Items), maxRows-len(out)-3)))
+	itemCap := 8
+	if !isTitle {
+		// Account for the separator row after "Use theme colors" so total visible rows match upstream (8).
+		itemCap = 7
+	}
+	maxItems := max(1, min(itemCap, min(len(sel.Items), maxRows-len(out)-3)))
 	for i := range maxItems {
 		it := sel.Items[i]
 		marker := "  "
@@ -2909,8 +2917,12 @@ func (s *codexSession) renderStatuslineSelectorLocked(sel fe.Selector, cols, max
 		out = append(out, clampLineWidth(s.style(pal.fgMuted, "↓"), cols))
 	}
 	if isTitle {
-		out = append(out, clampLineWidth("  "+s.style(pal.fgSubtle, "[ ! ] Action Required | thread name | "+s.relativizeCwdLocked(s.effectiveCwdLocked())), cols))
-	} else if preview := strings.Join(s.renderStatuslineSegmentsLocked(), " · "); preview != "" {
+		projName := filepath.Base(s.effectiveCwdLocked())
+		if projName == "" || projName == "." || projName == string(filepath.Separator) {
+			projName = s.relativizeCwdLocked(s.effectiveCwdLocked())
+		}
+		out = append(out, clampLineWidth("  "+s.style(pal.fgSubtle, "[ ! ] Action Required | thread name | "+projName), cols))
+	} else if preview := strings.Join(s.renderStatuslinePreviewSegmentsLocked(), " · "); preview != "" {
 		out = append(out, clampLineWidth("  "+s.style(pal.fgSubtle, preview), cols))
 	}
 	out = append(out, clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "space toggle · ←/→ reorder · enter save · esc cancel"), cols))
@@ -3668,7 +3680,7 @@ func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working, co
 		if len(warns) > 1 {
 			word = "warnings"
 		}
-		planPart := s.style(pal.fgPlan, "Plan mode (shift+tab)")
+		planPart := s.style(pal.fgPlan, "Plan mode (⇧tab to cycle)")
 		badge := s.style(pal.fgWarning, fmt.Sprintf("⚠ %d %s", len(warns), word))
 		tail := s.style(pal.fgMuted, " · ") + s.style(pal.fgPrimary+ansiBold, "f2") + s.style(pal.fgMuted, " to view")
 		right = planPart + s.style(pal.fgMuted, " · ") + badge + tail + " "
@@ -3681,7 +3693,7 @@ func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working, co
 		tail := s.style(pal.fgMuted, " · ") + s.style(pal.fgPrimary+ansiBold, "f2") + s.style(pal.fgMuted, " to view")
 		right = badge + tail + " "
 	} else if s.codexState.PlanMode {
-		right = s.style(pal.fgPlan, "Plan mode (shift+tab)") + " "
+		right = s.style(pal.fgPlan, "Plan mode (⇧tab to cycle)") + " "
 	}
 	var line2 string
 	if right == "" {
@@ -3782,6 +3794,24 @@ func (s *codexSession) renderStatuslineSegmentsLocked() []string {
 	// bottom_pane/status_line_setup.rs:232).
 	if title := s.firstUserMessageTitleLocked(); title != "" {
 		segments = append(segments, title)
+	}
+	return segments
+}
+
+// renderStatuslinePreviewSegmentsLocked formats statusline preview segments for
+// /statusline, including placeholder "thread name" when thread-name is enabled
+// (codex-rs/tui/src/bottom_pane/status_line_setup.rs:275, status_surface_preview.rs).
+func (s *codexSession) renderStatuslinePreviewSegmentsLocked() []string {
+	segments := s.renderStatuslineSegmentsLocked()
+	items := s.codexState.Statusline
+	if len(items) == 0 {
+		items = []string{"model-with-reasoning", "current-dir", "thread-name"}
+	}
+	for _, raw := range items {
+		if strings.ToLower(strings.TrimSpace(raw)) == "thread-name" {
+			segments = append(segments, "thread name")
+			break
+		}
 	}
 	return segments
 }

@@ -1385,11 +1385,13 @@ func (s *codexRuntime) cmdSkills(ctx sdk.Context) error {
 		s.mu.RLock()
 		codexHome := s.cfg.CodexHome
 		cwd := s.cwd
+		projectTrusted := s.cfg.ProjectTrusted
 		s.mu.RUnlock()
-		for _, dir := range []string{
-			filepath.Join(codexHome, "skills"),
-			filepath.Join(cwd, ".codex", "skills"),
-		} {
+		skillDirs := []string{filepath.Join(codexHome, "skills")}
+		if projectTrusted && cwd != "" {
+			skillDirs = append(skillDirs, filepath.Join(cwd, ".codex", "skills"))
+		}
+		for _, dir := range skillDirs {
 			if dir == "" {
 				continue
 			}
@@ -1497,8 +1499,9 @@ func (s *codexRuntime) cmdStatus(ctx sdk.Context) error {
 			fmt.Sprintf("Token usage: %d total  (%d input + 0 output)", tokensUsed, tokensUsed),
 			fmt.Sprintf("Context window: %s", contextWin),
 		}, "\n")
+		// Match upstream codex-rs/tui/src/status/card.rs:810-839: omit Server row
+		// when not connected to a remote/background daemon.
 		_, _, _ = ctx.Select(title, []string{
-			"Server:              Local background server",
 			fmt.Sprintf("Model:               %s (reasoning %s)", st.Model, st.Effort),
 			fmt.Sprintf("Token usage:         %d total  (%d input + 0 output)", tokensUsed, tokensUsed),
 			"Limits:              data not available yet",
@@ -1910,6 +1913,12 @@ func (s *codexRuntime) cmdTitle(ctx sdk.Context, args string) error {
 		{"run-state", "Compact session run-state text (Ready, Working, Thinking)"},
 		{"thread-title", "Current thread title, or thread identifier when unnamed"},
 		{"git-branch", "Current Git branch (omitted when unavailable)"},
+		{"context-remaining", "Percentage of context window remaining (omitted when unknown)"},
+		{"context-used", "Percentage of context window used (omitted when unknown)"},
+		{"codex-version", "Codex application version"},
+		{"model", "Current model name"},
+		{"model-with-reasoning", "Current model name with reasoning level"},
+		{"reasoning", "Current reasoning level"},
 	}
 	opts := make([]string, 0, len(catalog))
 	for _, item := range catalog {

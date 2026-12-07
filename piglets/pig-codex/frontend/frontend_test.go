@@ -214,7 +214,7 @@ func TestCodexStateExtractionNoJSONLeakAndTwoLineFooter(t *testing.T) {
 		"Ask PiG-Codex to do anything",
 		"gpt-6.1-sol medium · ~/work/app · feat/codex* · ctx 42% · danger-full-access",
 		"← for agents · ? for shortcuts",
-		"Plan mode (shift+tab)",
+		"Plan mode (⇧tab to cycle)",
 	} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("expected rendered frame to contain %q, got:\n%s", want, plain)
@@ -1056,13 +1056,13 @@ func TestShiftTabPlanToggleAndLeftAgentsDrawer(t *testing.T) {
 		t.Fatalf("expected Send('/plan toggle'), got %v", sent)
 	}
 
-	// Footer Line 2 must show Plan mode (shift+tab) even when warnings are also present.
+	// Footer Line 2 must show Plan mode (⇧tab to cycle) even when warnings are also present.
 	cs.mu.Lock()
 	baseLines, _, _, _ := cs.renderFrameLocked(100, 28)
 	cs.mu.Unlock()
 	basePlain := tui.StripTerminalSequences(strings.Join(baseLines, "\n"))
-	if !strings.Contains(basePlain, "Plan mode (shift+tab)") {
-		t.Fatalf("expected Plan mode (shift+tab) in footer, got:\n%s", basePlain)
+	if !strings.Contains(basePlain, "Plan mode (⇧tab to cycle)") {
+		t.Fatalf("expected Plan mode (⇧tab to cycle) in footer, got:\n%s", basePlain)
 	}
 
 	// Left arrow on empty composer opens the left-split Command Center sidebar.

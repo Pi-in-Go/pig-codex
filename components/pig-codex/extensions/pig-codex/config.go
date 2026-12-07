@@ -133,9 +133,10 @@ type PigConfigFile struct {
 	ProjectsTrust  map[string]string `json:"projects_trust,omitempty"`
 }
 
-// DefaultStatusline returns the default Codex TUI statusline item list.
+// DefaultStatusline returns the default Codex TUI statusline item list
+// (codex-rs/config/src/types.rs:1069: model-with-reasoning, current-dir, thread-name).
 func DefaultStatusline() []string {
-	return []string{"model-with-reasoning", "current-dir"}
+	return []string{"model-with-reasoning", "current-dir", "thread-name"}
 }
 
 // DefaultProjectRootMarkers returns the default root markers for AGENTS.md traversal.

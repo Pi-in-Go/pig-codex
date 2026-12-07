@@ -568,7 +568,11 @@ func (h *testHost) handleHostCall(id, method string, args map[string]any) {
 		if len(h.selectQueue) > 0 {
 			val := h.selectQueue[0]
 			h.selectQueue = h.selectQueue[1:]
-			result = map[string]any{"ok": true, "selected": val}
+			if val == nil {
+				result = map[string]any{"ok": false}
+			} else {
+				result = map[string]any{"ok": true, "selected": val}
+			}
 		} else if opts, ok := args["options"].([]any); ok && len(opts) > 0 {
 			result = map[string]any{"ok": true, "selected": opts[0]}
 		} else {
