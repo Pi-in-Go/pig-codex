@@ -1,0 +1,46 @@
+pig-codex
+Copyright (c) 2026 Michael Kinsy
+
+This repository contains original Go code licensed under the MIT License
+(see `LICENSE`), together with prompt templates, grammars, tool schemas,
+approval wording, and fixture data copied or translated from OpenAI Codex
+(`https://github.com/openai/codex`) at pinned commit
+`b5f14a17b37bfe554022d900ba130227377fc5f1`, licensed under the Apache
+License, Version 2.0 (see `licenses/Apache-2.0.txt`).
+
+## Upstream Files Copied or Translated (Apache-2.0)
+
+- `components/pig-codex/extensions/pig-codex/assets/prompts/*` — verbatim prompt
+  templates and Lark grammar copied from `openai/codex@b5f14a17b3`:
+  `codex-rs/models-manager/models.json`,
+  `codex-rs/collaboration-mode-templates/templates/{plan.md,default.md}`,
+  `codex-rs/prompts/templates/permissions/**`,
+  `codex-rs/prompts/templates/compact/{prompt.md,summary_prefix.md}`,
+  `codex-rs/prompts/templates/review/rubric.md`, and
+  `codex-rs/core/assets/tools/apply_patch.lark`.
+- `components/pig-codex/extensions/pig-codex/testdata/upstream/**` — pinned
+  upstream prompt and tool-schema reference fixtures derived from the same
+  commit.
+- `components/pig-codex/extensions/pig-codex/tools.go` — tool names,
+  descriptions, and JSON parameter/output schemas translated from
+  `codex-rs/core/src/tools/handlers/*_spec.rs` and `spec_plan.rs`.
+- `components/pig-codex/extensions/pig-codex/prompts.go` — prompt assembly,
+  permissions rendering, `<environment_context>`, and `update_plan` instruction
+  stripping translated from `codex-rs/prompts/src/` and
+  `codex-rs/core/src/context/`.
+- `components/pig-codex/extensions/pig-codex/approvals.go` — approval choice
+  wording and Starlark `prefix_rule` persistence format translated from
+  `codex-rs/tui/src/bottom_pane/approval_overlay.rs` and
+  `codex-rs/execpolicy/src/amend.rs`.
+- `components/pig-codex/extensions/pig-codex/extension.go` — slash command
+  registry order and descriptions translated from
+  `codex-rs/tui/src/slash_command.rs`.
+
+## Upstream NOTICE (Apache-2.0 Section 4(d))
+
+OpenAI Codex
+Copyright 2025 OpenAI
+
+This project includes code derived from [Ratatui](https://github.com/ratatui/ratatui), licensed under the MIT license.
+Copyright (c) 2016-2022 Florian Dehau
+Copyright (c) 2023-2025 The Ratatui Developers

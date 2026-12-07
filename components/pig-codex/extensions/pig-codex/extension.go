@@ -110,6 +110,7 @@ type codexRuntime struct {
 	agentsText  string
 	agentsWarn  []string
 	execMgr     *execManager
+	approvals   *approvalStore
 	sessions    []SessionSummary
 	linkedCodex *linkedCodexSession
 	plugins     []CodexPlugin
@@ -125,8 +126,9 @@ type codexRuntime struct {
 
 func newCodexRuntime() *codexRuntime {
 	return &codexRuntime{
-		cfg:     DefaultConfig(),
-		execMgr: newExecManager(),
+		cfg:       DefaultConfig(),
+		execMgr:   newExecManager(),
+		approvals: newApprovalStore(),
 	}
 }
 
@@ -163,6 +165,7 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		}
 
 		agentsText, agentsWarn := LoadAgentsInstructions(cfg.AgentsFiles, cfg.ProjectDocMaxBytes)
+		rulesPath := DefaultPigRulesPath(cfg.PigConfigPath)
 
 		s.mu.Lock()
 		s.cfg = cfg
@@ -171,8 +174,13 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.agentsWarn = agentsWarn
 		s.shutdown = false
 		s.mu.Unlock()
-		s.restoreLinkedCodexFromContext(ctx)
-		s.discoverPlugins()
+		if s.approvals != nil {
+			s.approvals.setRulesFilePath(rulesPath)
+			if cfg.CodexHome != "" {
+				s.approvals.loadRulesFromFile(filepath.Join(cfg.CodexHome, "rules", "default.rules"))
+			}
+			s.approvals.loadRulesFromFile(rulesPath)
+		}
 		s.refreshSessions(ctx)
 		s.publishState(ctx)
 		s.triggerGitProbe(ctx)
@@ -205,7 +213,7 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 
 		pol, sb, _ := s.policyAndRoot(ctx)
 		verdict := EvaluateToolCall(pol, sb, toolName, input)
-		if blocked, reason := enforcePolicyOnContext(ctx, toolName, verdict, summarizeToolCallDetail(toolName, input)); blocked {
+		if blocked, reason := s.enforceToolApproval(ctx, toolName, input, verdict); blocked {
 			return map[string]any{
 				"block":  true,
 				"reason": reason,
@@ -273,6 +281,9 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.mu.Lock()
 		s.turnActive = false
 		s.mu.Unlock()
+		if s.approvals != nil {
+			s.approvals.resetTurn()
+		}
 		s.handleMessageEndForWriteBack(data)
 		s.syncHostModel(ctx)
 		s.refreshSessions(ctx)
@@ -298,12 +309,11 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 }
 
 func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
-	ext.Command("init", "Generate an AGENTS.md contributor guide for this repository", func(ctx sdk.Context, _ string) error {
-		return s.cmdInit(ctx)
-	})
+	// Registered in upstream codex-rs/tui/src/slash_command.rs presentation order
+	// with upstream descriptions.
 
 	ext.RegisterCommand("permissions", sdk.CommandOptions{
-		Description: "Choose a permission preset (read-only | auto | full-access)",
+		Description: "choose what Codex is allowed to do",
 		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
 			return filterCompletions(prefix, []sdk.AutocompleteItem{
 				{Value: "read-only", Description: "Read Only (on-request + read-only)"},
@@ -316,8 +326,12 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		},
 	})
 
+	ext.Command("skills", "use skills to improve how Codex performs specific tasks", func(ctx sdk.Context, _ string) error {
+		return s.cmdSkills(ctx)
+	})
+
 	ext.RegisterCommand("review", sdk.CommandOptions{
-		Description: "Review code changes (base branch, uncommitted, commit, or custom instructions)",
+		Description: "review my current changes and find issues",
 		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
 			return filterCompletions(prefix, []sdk.AutocompleteItem{
 				{Value: "uncommitted", Description: "Review staged, unstaged, and untracked changes"},
@@ -330,28 +344,50 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		},
 	})
 
-	ext.Command("status", "Show PiG-Codex session status (overview, configuration, session)", func(ctx sdk.Context, _ string) error {
-		return s.cmdStatus(ctx)
+	ext.Command("rename", "rename the current thread", func(ctx sdk.Context, args string) error {
+		return s.cmdRename(ctx, args)
 	})
 
-	ext.Command("diff", "Show git diff and untracked files for the current workspace", func(ctx sdk.Context, args string) error {
-		return s.cmdDiff(ctx, args)
+	ext.Command("new", "start a new chat during a conversation", func(ctx sdk.Context, args string) error {
+		return s.cmdNew(ctx, args)
 	})
 
-	ext.Command("ps", "List running exec_command background sessions", func(ctx sdk.Context, _ string) error {
-		return s.cmdPS(ctx)
+	ext.RegisterCommand("resume", sdk.CommandOptions{
+		Description: "resume a saved chat",
+		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
+			s.mu.RLock()
+			sessCopy := slices.Clone(s.sessions)
+			s.mu.RUnlock()
+			items := []sdk.AutocompleteItem{
+				{Value: "new", Description: "Start a fresh session"},
+			}
+			for _, sess := range sessCopy {
+				items = append(items, sdk.AutocompleteItem{
+					Value:       sess.ID,
+					Description: fmt.Sprintf("[%s] %s", sess.Source, sess.Title),
+				})
+			}
+			return filterCompletions(prefix, items), nil
+		},
+		Handler: func(ctx sdk.Context, args string) error {
+			return s.takeoverSession(ctx, args)
+		},
 	})
 
-	ext.Command("stop", "Terminate a running exec_command session (/stop <id|all>)", func(ctx sdk.Context, args string) error {
-		return s.cmdStop(ctx, args)
+	ext.Command("fork", "fork the current chat", func(ctx sdk.Context, args string) error {
+		return s.cmdFork(ctx, args)
 	})
 
-	ext.Command("skills", "List discovered skills", func(ctx sdk.Context, _ string) error {
-		return s.cmdSkills(ctx)
+	ext.Command("init", "create an AGENTS.md file with instructions for Codex", func(ctx sdk.Context, _ string) error {
+		return s.cmdInit(ctx)
+	})
+
+	ext.Command("compact", "summarize conversation to prevent hitting the context limit", func(ctx sdk.Context, args string) error {
+		return s.cmdCompact(ctx, args)
 	})
 
 	ext.RegisterCommand("plan", sdk.CommandOptions{
-		Description: "Toggle plan mode (on/off/toggle) or display current plan steps",
+		Description: "switch to Plan mode",
 		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
 			return filterCompletions(prefix, []sdk.AutocompleteItem{
 				{Value: "toggle", Description: "Toggle plan mode on/off"},
@@ -365,6 +401,95 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		},
 	})
 
+	ext.Command("agents", "open the agent command center", func(ctx sdk.Context, _ string) error {
+		return s.cmdAgents(ctx)
+	})
+
+	ext.Command("copy", "copy the last response or part of it", func(ctx sdk.Context, _ string) error {
+		return s.cmdCopy(ctx)
+	})
+
+	ext.Command("export", "export the conversation as markdown", func(ctx sdk.Context, args string) error {
+		return s.cmdExport(ctx, args)
+	})
+
+	ext.Command("diff", "show git diff (including untracked files)", func(ctx sdk.Context, args string) error {
+		return s.cmdDiff(ctx, args)
+	})
+
+	ext.Command("status", "show current session configuration and token usage", func(ctx sdk.Context, _ string) error {
+		return s.cmdStatus(ctx)
+	})
+
+	ext.RegisterCommand("warnings", sdk.CommandOptions{
+		Description: "view retained warnings and diagnostic details",
+		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
+			return filterCompletions(prefix, []sdk.AutocompleteItem{
+				{Value: "clear", Description: "Clear current warnings"},
+			}), nil
+		},
+		Handler: func(ctx sdk.Context, args string) error {
+			return s.cmdWarnings(ctx, args)
+		},
+	})
+
+	ext.Command("cd", "change the current working directory", func(ctx sdk.Context, args string) error {
+		return s.cmdCd(ctx, args)
+	})
+
+	ext.Command("pwd", "show the current working directory", func(ctx sdk.Context, _ string) error {
+		return s.cmdPwd(ctx)
+	})
+
+	ext.Command("cwd", "show the current working directory", func(ctx sdk.Context, _ string) error {
+		return s.cmdPwd(ctx)
+	})
+
+	ext.Command("debug-config", "show config layers and requirement sources for debugging", func(ctx sdk.Context, _ string) error {
+		return s.cmdDebugConfig(ctx)
+	})
+
+	ext.Command("statusline", "configure which items appear in the status line", func(ctx sdk.Context, args string) error {
+		return s.cmdStatusline(ctx, args)
+	})
+
+	ext.Command("theme", "choose a syntax highlighting theme", func(ctx sdk.Context, args string) error {
+		return s.cmdTheme(ctx, args)
+	})
+
+	ext.Command("plugins", "browse plugins", func(ctx sdk.Context, _ string) error {
+		return s.cmdPlugins(ctx)
+	})
+
+	ext.Command("quit", "exit Codex", func(ctx sdk.Context, _ string) error {
+		return s.cmdExit(ctx)
+	})
+
+	ext.Command("exit", "exit Codex", func(ctx sdk.Context, _ string) error {
+		return s.cmdExit(ctx)
+	})
+
+	ext.Command("rollout", "print the rollout file path", func(ctx sdk.Context, _ string) error {
+		return s.cmdRollout(ctx)
+	})
+
+	ext.Command("ps", "list background terminals", func(ctx sdk.Context, _ string) error {
+		return s.cmdPS(ctx)
+	})
+
+	ext.Command("stop", "stop all background terminals", func(ctx sdk.Context, args string) error {
+		return s.cmdStop(ctx, args)
+	})
+
+	ext.Command("clean", "stop all background terminals", func(ctx sdk.Context, args string) error {
+		return s.cmdStop(ctx, args)
+	})
+
+	ext.Command("clear", "clear the terminal and start a new chat", func(ctx sdk.Context, _ string) error {
+		return s.cmdClear(ctx)
+	})
+
+	// PiG-Codex compatibility commands retained for existing workflows/tests.
 	ext.RegisterCommand("approvals", sdk.CommandOptions{
 		Description: "Get or set PiG-Codex approval policy (untrusted|on-failure|on-request|never)",
 		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
@@ -412,26 +537,6 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		},
 	})
 
-	ext.Command("statusline", "View or configure statusline items (e.g. /statusline model-with-reasoning current-dir git-branch)", func(ctx sdk.Context, args string) error {
-		return s.cmdStatusline(ctx, args)
-	})
-
-	ext.RegisterCommand("warnings", sdk.CommandOptions{
-		Description: "Show or clear current PiG-Codex warnings (/warnings [clear])",
-		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
-			return filterCompletions(prefix, []sdk.AutocompleteItem{
-				{Value: "clear", Description: "Clear current warnings"},
-			}), nil
-		},
-		Handler: func(ctx sdk.Context, args string) error {
-			return s.cmdWarnings(ctx, args)
-		},
-	})
-
-	ext.Command("clear", "Start a fresh PiG-Codex session", func(ctx sdk.Context, _ string) error {
-		return s.cmdClear(ctx)
-	})
-
 	ext.RegisterCommand("takeover", sdk.CommandOptions{
 		Description: "Take over a Codex session (with live write-back), switch to a PiG session, or start 'new'",
 		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
@@ -454,42 +559,8 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		},
 	})
 
-	ext.RegisterCommand("resume", sdk.CommandOptions{
-		Description: "Alias for /takeover — resume a Codex or PiG session",
-		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
-			s.mu.RLock()
-			sessCopy := slices.Clone(s.sessions)
-			s.mu.RUnlock()
-			items := []sdk.AutocompleteItem{
-				{Value: "new", Description: "Start a fresh session"},
-			}
-			for _, sess := range sessCopy {
-				items = append(items, sdk.AutocompleteItem{
-					Value:       sess.ID,
-					Description: fmt.Sprintf("[%s] %s", sess.Source, sess.Title),
-				})
-			}
-			return filterCompletions(prefix, items), nil
-		},
-		Handler: func(ctx sdk.Context, args string) error {
-			return s.takeoverSession(ctx, args)
-		},
-	})
-
 	ext.Command("sessions", "List discovered Codex and PiG sessions and active write-back status", func(ctx sdk.Context, _ string) error {
 		return s.cmdSessions(ctx)
-	})
-
-	ext.Command("plugins", "List installed Codex plugins, skills, MCP servers, and commands", func(ctx sdk.Context, _ string) error {
-		return s.cmdPlugins(ctx)
-	})
-
-	ext.Command("exit", "Exit PiG-Codex cleanly", func(ctx sdk.Context, _ string) error {
-		return s.cmdExit(ctx)
-	})
-
-	ext.Command("debug-config", "Show resolved PiG-Codex config layers, provenance, and warnings", func(ctx sdk.Context, _ string) error {
-		return s.cmdDebugConfig(ctx)
 	})
 
 	ext.Command("help", "Show PiG-Codex command reference", func(ctx sdk.Context, _ string) error {
@@ -632,47 +703,115 @@ func (s *codexRuntime) persistPigConfig() error {
 func (s *codexRuntime) buildPromptSection() string {
 	st := s.snapshotState()
 	s.mu.RLock()
+	cfg := s.cfg
 	agentsText := s.agentsText
 	agentsFiles := slices.Clone(s.cfg.AgentsFiles)
 	maxBytes := s.cfg.ProjectDocMaxBytes
 	instructions := strings.TrimSpace(s.cfg.Instructions)
+	devInstructions := strings.TrimSpace(s.cfg.DeveloperInstructions)
+	cwd := s.cwd
 	s.mu.RUnlock()
 
-	var b strings.Builder
-	fmt.Fprintf(&b, "PiG-Codex runtime mode: sandbox=%s, approval_policy=%s, effort=%s", st.SandboxMode, st.ApprovalPolicy, st.Effort)
-	if st.PlanMode {
-		b.WriteString(", plan_mode=ON (outline and update the plan via update_plan before making edits)")
+	var approvedPrefixes [][]string
+	if s.approvals != nil {
+		approvedPrefixes = s.approvals.allowedPrefixesSnapshot()
 	}
-	b.WriteString(".\n")
-	b.WriteString("Available PiG-Codex tools: exec_command, write_stdin, shell_command, apply_patch (V4A *** Begin Patch ... *** End Patch), update_plan, view_image, request_user_input.\n")
 
+	var writableRoots []string
+	if cfg.SandboxMode == SandboxWorkspaceWrite && cwd != "" {
+		writableRoots = []string{cwd}
+	}
+	netAccess := "restricted"
+	if cfg.SandboxMode == SandboxDangerFullAccess {
+		netAccess = "enabled"
+	}
+
+	var parts []string
+
+	// 1. Upstream base model instructions (or model_instructions_file).
+	baseInstr := ResolveBaseModelInstructions(cfg, true)
+	if baseInstr != "" {
+		parts = append(parts, strings.TrimSpace(baseInstr))
+	}
+
+	// 2. Upstream <permissions instructions> developer block.
+	parts = append(parts, RenderPermissionsInstructions(PermissionsPromptOptions{
+		SandboxMode:                   cfg.SandboxMode,
+		ApprovalPolicy:                cfg.ApprovalPolicy,
+		NetworkAccess:                 netAccess,
+		WritableRoots:                 writableRoots,
+		ApprovedCommandPrefixes:       approvedPrefixes,
+		RequestPermissionsToolEnabled: true,
+	}))
+
+	// 3. Upstream <collaboration_mode> developer block (Plan or Default).
+	parts = append(parts, RenderCollaborationModeFragment(st.PlanMode, true))
+
+	// 4. Config instructions & developer_instructions.
+	if devInstructions != "" {
+		parts = append(parts, devInstructions)
+	}
 	if instructions != "" {
-		fmt.Fprintf(&b, "\n%s\n", instructions)
+		parts = append(parts, instructions)
 	}
 
-	if len(st.Plan) > 0 {
-		b.WriteString("Current plan:\n")
-		for _, step := range st.Plan {
-			fmt.Fprintf(&b, "- [%s] %s\n", step.Status, step.Step)
-		}
-	}
+	// 5. Upstream <environment_context> XML block.
+	curDate, tz := currentDateAndTimezone()
+	parts = append(parts, RenderEnvironmentContext(EnvironmentContextOptions{
+		Cwd:           cwd,
+		CurrentDate:   curDate,
+		Timezone:      tz,
+		SandboxMode:   cfg.SandboxMode,
+		NetworkAccess: netAccess,
+	}))
 
+	// 6. AGENTS.md user instructions wrapped in upstream <INSTRUCTIONS> block.
 	if agentsText == "" && len(agentsFiles) > 0 {
 		agentsText, _ = LoadAgentsInstructions(agentsFiles, maxBytes)
 	}
 	if agentsText != "" {
-		b.WriteByte('\n')
-		b.WriteString(agentsText)
-		b.WriteByte('\n')
+		parts = append(parts, RenderAgentsUserInstructions(cwd, agentsText))
+	}
+
+	if len(st.Plan) > 0 {
+		var pb strings.Builder
+		pb.WriteString("Current plan:\n")
+		for _, step := range st.Plan {
+			fmt.Fprintf(&pb, "- [%s] %s\n", step.Status, step.Step)
+		}
+		parts = append(parts, strings.TrimSpace(pb.String()))
 	}
 
 	if pluginSkills := s.pluginSkillsSummary(); pluginSkills != "" {
-		b.WriteByte('\n')
-		b.WriteString(pluginSkills)
-		b.WriteByte('\n')
+		parts = append(parts, strings.TrimSpace(pluginSkills))
 	}
 
-	return strings.TrimSpace(b.String())
+	return strings.Join(parts, "\n\n")
+}
+
+func (s *codexRuntime) enforceToolApproval(ctx sdk.Context, toolName string, input map[string]any, verdict PolicyVerdict) (bool, string) {
+	switch verdict.Decision {
+	case DecisionAllow:
+		return false, ""
+	case DecisionDeny:
+		return true, verdict.Reason
+	case DecisionPrompt:
+		switch toolName {
+		case "exec_command", "shell_command", "bash", "exec":
+			cmd := stringParam(input, "cmd")
+			if cmd == "" {
+				cmd = stringParam(input, "command")
+			}
+			prefixRule := stringSliceParam(input["prefix_rule"])
+			return s.promptExecApproval(ctx, cmd, verdict.Reason, prefixRule, input["additional_permissions"] != nil)
+		case "apply_patch", "edit", "write":
+			return s.promptPatchApproval(ctx, summarizeToolCallDetail(toolName, input), verdict.Reason)
+		default:
+			return enforcePolicyOnContext(ctx, toolName, verdict, summarizeToolCallDetail(toolName, input))
+		}
+	default:
+		return false, ""
+	}
 }
 
 // ── Async Single-Flight Git Probe ────────────────────────────────────────────
@@ -1221,7 +1360,15 @@ func (s *codexRuntime) cmdPlan(ctx sdk.Context, args string) error {
 		}
 		return sendCommandOutput(ctx, b.String())
 	default:
-		return sendCommandOutput(ctx, "Usage: /plan [toggle|on|off|clear]")
+		// Upstream `/plan <prompt>`: enter Plan collaboration mode and submit inline prompt.
+		s.mu.Lock()
+		s.planMode = true
+		s.mu.Unlock()
+		s.publishState(ctx)
+		if err := ctx.SendUserMessage(strings.TrimSpace(args), ""); err != nil {
+			return sendCommandOutput(ctx, fmt.Sprintf("Plan mode enabled, but failed to submit prompt: %v", err))
+		}
+		return nil
 	}
 }
 

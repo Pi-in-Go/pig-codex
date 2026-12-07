@@ -90,6 +90,9 @@ type CodexConfig struct {
 	ProjectRootMarkers          []string                   `json:"project_root_markers,omitempty"`
 	ProjectRootMarkersSet       bool                       `json:"-"`
 	Instructions                string                     `json:"instructions,omitempty"`
+	DeveloperInstructions       string                     `json:"developer_instructions,omitempty"`
+	ModelInstructionsFile       string                     `json:"model_instructions_file,omitempty"`
+	CompactPrompt               string                     `json:"compact_prompt,omitempty"`
 	Profiles                    map[string]ProfileConfig   `json:"profiles,omitempty"`
 	MCPServers                  map[string]MCPServerConfig `json:"mcp_servers,omitempty"`
 	AgentsFiles                 []string                   `json:"agents_files,omitempty"`
@@ -532,6 +535,18 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string) {
 	if v, ok := doc.stringVal("instructions"); ok && strings.TrimSpace(v) != "" {
 		cfg.Instructions = v
 		layer.Overrides["instructions"] = v
+	}
+	if v, ok := doc.stringVal("developer_instructions"); ok && strings.TrimSpace(v) != "" {
+		cfg.DeveloperInstructions = v
+		layer.Overrides["developer_instructions"] = v
+	}
+	if v, ok := doc.stringVal("model_instructions_file"); ok && strings.TrimSpace(v) != "" {
+		cfg.ModelInstructionsFile = v
+		layer.Overrides["model_instructions_file"] = v
+	}
+	if v, ok := doc.stringVal("compact_prompt"); ok && strings.TrimSpace(v) != "" {
+		cfg.CompactPrompt = v
+		layer.Overrides["compact_prompt"] = v
 	}
 
 	// [profiles.<name>]

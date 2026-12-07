@@ -1,0 +1,677 @@
+package pigcodex
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MichaelKinsy/PiG/extensions/sdk"
+)
+
+func canonicalJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	// Go's encoding/json marshals map keys in deterministic lexicographical order.
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	var generic any
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	out, err := json.MarshalIndent(generic, "", "  ")
+	if err != nil {
+		t.Fatalf("json.MarshalIndent: %v", err)
+	}
+	return out
+}
+
+// TestDeclaredToolsMatchPinnedUpstreamFixture verifies byte-for-byte after
+// canonical JSON ordering that the extension's registered tool list, names,
+// descriptions, exposures, constrained-sampling grammars, parameter schemas,
+// and output schemas match the pinned upstream openai/codex@b5f14a17b3 fixture.
+func TestDeclaredToolsMatchPinnedUpstreamFixture(t *testing.T) {
+	rawFixture, err := os.ReadFile(filepath.Join("testdata", "upstream", "tools_default_family.json"))
+	if err != nil {
+		t.Fatalf("read pinned tools fixture: %v", err)
+	}
+	var fixture struct {
+		UpstreamCommit string           `json:"upstream_commit"`
+		Tools          []map[string]any `json:"tools"`
+	}
+	if err := json.Unmarshal(rawFixture, &fixture); err != nil {
+		t.Fatalf("parse pinned tools fixture: %v", err)
+	}
+
+	rt := newCodexRuntime()
+	defs := rt.DefaultToolDefinitions()
+
+	gotTools := make([]map[string]any, 0, len(defs))
+	for _, d := range defs {
+		entry := map[string]any{
+			"name":        d.Name,
+			"description": d.Description,
+		}
+		if d.Exposure != "" && d.Exposure != sdk.ToolExposureDirect {
+			entry["exposure"] = string(d.Exposure)
+		}
+		if cs, ok := d.ConstrainedSampling.(sdk.ConstrainedSampling); ok && cs.Type == "grammar" {
+			entry["kind"] = "freeform"
+			entry["constrained_sampling"] = map[string]any{
+				"type":     cs.Type,
+				"variants": cs.Variants,
+			}
+		} else {
+			entry["kind"] = "function"
+			entry["parameters"] = d.Parameters
+			if d.OutputSchema != nil {
+				entry["output_schema"] = d.OutputSchema
+			}
+		}
+		gotTools = append(gotTools, entry)
+	}
+
+	if len(gotTools) != len(fixture.Tools) {
+		t.Fatalf("tool count mismatch: got %d, want %d", len(gotTools), len(fixture.Tools))
+	}
+
+	wantBytes := canonicalJSON(t, fixture.Tools)
+	gotBytes := canonicalJSON(t, gotTools)
+	if !bytes.Equal(gotBytes, wantBytes) {
+		for i := range fixture.Tools {
+			w := canonicalJSON(t, fixture.Tools[i])
+			g := canonicalJSON(t, gotTools[i])
+			if !bytes.Equal(g, w) {
+				t.Errorf("tool[%d] (%v) schema mismatch:\nGOT:\n%s\nWANT:\n%s", i, fixture.Tools[i]["name"], string(g), string(w))
+			}
+		}
+		t.Fatalf("declared tools differ from pinned upstream fixture (%s)", fixture.UpstreamCommit)
+	}
+}
+
+// TestPromptTemplatesMatchPinnedUpstreamFixtures compares every embedded Codex
+// prompt template byte-for-byte against the pinned upstream source fixtures.
+func TestPromptTemplatesMatchPinnedUpstreamFixtures(t *testing.T) {
+	cases := []struct {
+		name    string
+		got     string
+		fixture string
+	}{
+		{"base_instructions_default", BaseInstructionsDefaultTemplate, "base_instructions_default.md"},
+		{"plan_mode", PlanModeTemplate, "plan.md"},
+		{"default_mode", DefaultModeTemplate, "default.md"},
+		{"sandbox_read_only", SandboxReadOnlyTemplate, "sandbox_read_only.md"},
+		{"sandbox_workspace_write", SandboxWorkspaceWriteTemplate, "sandbox_workspace_write.md"},
+		{"sandbox_danger_full_access", SandboxDangerFullAccessTemplate, "sandbox_danger_full_access.md"},
+		{"approval_on_request", ApprovalOnRequestTemplate, "approval_on_request.md"},
+		{"approval_on_request_rule_request_permission", ApprovalOnRequestPermRuleTemplate, "approval_on_request_rule_request_permission.md"},
+		{"approval_unless_trusted", ApprovalUnlessTrustedTemplate, "approval_unless_trusted.md"},
+		{"approval_never", ApprovalNeverTemplate, "approval_never.md"},
+		{"approved_prefixes", ApprovedPrefixesTemplate, "approved_prefixes.md"},
+		{"compact_prompt", CompactSummarizationPromptTemplate, "compact_prompt.md"},
+		{"compact_summary_prefix", CompactSummaryPrefixTemplate, "compact_summary_prefix.md"},
+		{"review_rubric", ReviewRubricTemplate, "review_rubric.md"},
+		{"apply_patch_lark", ApplyPatchLarkGrammar, "apply_patch.lark"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := os.ReadFile(filepath.Join("testdata", "upstream", "prompts", tc.fixture))
+			if err != nil {
+				t.Fatalf("read fixture %s: %v", tc.fixture, err)
+			}
+			if tc.got != string(want) {
+				t.Fatalf("prompt template %s differs from pinned upstream fixture (got %d bytes, want %d bytes)", tc.name, len(tc.got), len(want))
+			}
+		})
+	}
+}
+
+func TestPromptAssemblyAndPlanModeContradictionFixed(t *testing.T) {
+	rt := newCodexRuntime()
+	rt.cwd = "/workspace/demo"
+	rt.cfg.SandboxMode = SandboxWorkspaceWrite
+	rt.cfg.ApprovalPolicy = ApprovalOnRequest
+	rt.cfg.DeveloperInstructions = "Custom developer rule."
+	rt.agentsText = "Follow repo tests."
+
+	// Default mode prompt assembly
+	defaultPrompt := rt.buildPromptSection()
+	for _, want := range []string{
+		"You are Codex, an agent based on GPT-6.",
+		"<permissions instructions>",
+		"`sandbox_mode` is `workspace-write`",
+		"# Escalation Requests",
+		"The writable root is `/workspace/demo`.",
+		"</permissions instructions>",
+		"<collaboration_mode># Collaboration Mode: Default",
+		"Custom developer rule.",
+		"<environment_context>",
+		"<cwd>/workspace/demo</cwd>",
+		"<filesystem><workspace_roots><root>/workspace/demo</root></workspace_roots>",
+		"# AGENTS.md instructions for /workspace/demo",
+		"<INSTRUCTIONS>\nFollow repo tests.\n</INSTRUCTIONS>",
+	} {
+		if !strings.Contains(defaultPrompt, want) {
+			t.Errorf("default prompt missing %q", want)
+		}
+	}
+
+	// Plan mode prompt assembly — must match upstream Plan Mode and forbid update_plan.
+	rt.planMode = true
+	planPrompt := rt.buildPromptSection()
+	if !strings.Contains(planPrompt, "<collaboration_mode># Plan Mode (Conversational)") {
+		t.Fatalf("plan mode prompt missing upstream Plan Mode header")
+	}
+	if !strings.Contains(planPrompt, "<proposed_plan>") {
+		t.Fatalf("plan mode prompt missing <proposed_plan> guidance")
+	}
+	if strings.Contains(planPrompt, "outline and update the plan via update_plan") {
+		t.Fatalf("plan mode prompt still contains contradictory update_plan guidance")
+	}
+
+	// StripUpdatePlanInstructions removes checklist sections cleanly.
+	stripped := StripUpdatePlanInstructions(PlanModeTemplate)
+	if strings.Contains(stripped, "## Plan Mode vs update_plan tool") {
+		t.Fatalf("StripUpdatePlanInstructions did not strip Plan Mode vs update_plan tool section")
+	}
+}
+
+func TestUpdatePlanRejectedInPlanModeAndRequestUserInputModeGated(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("PIG_CODING_AGENT_DIR", filepath.Join(home, ".pig", "agent"))
+	ws := t.TempDir()
+	h, cleanup := startExtensionHarness(t, ws)
+	defer cleanup()
+	h.sendRequest("ev-start", map[string]any{
+		"method":     "event",
+		"event":      "session_start",
+		"handler_id": h.handlers["session_start"],
+		"args":       map[string]any{},
+	})
+
+	// In Default mode: request_user_input must be rejected.
+	ruiDefault := h.sendRequest("tool-rui-default", map[string]any{
+		"method":       "tool_call",
+		"tool":         "request_user_input",
+		"tool_call_id": "tc-rui-def",
+		"args": map[string]any{
+			"questions": []map[string]any{{
+				"id": "q1", "header": "H", "question": "Q?",
+				"options": []map[string]any{{"label": "A", "description": "desc A"}},
+			}},
+		},
+	})
+	if isErr, _ := ruiDefault["is_error"].(bool); !isErr {
+		t.Fatalf("expected request_user_input error in Default mode, got %+v", ruiDefault)
+	}
+	if content, _ := ruiDefault["content"].(string); !strings.Contains(content, "unavailable in Default mode") {
+		t.Fatalf("unexpected Default mode error: %q", content)
+	}
+
+	// Enter Plan mode: update_plan must be rejected.
+	h.sendRequest("cmd-plan-on", map[string]any{"method": "command", "tool": "plan", "args": "on"})
+	upPlan := h.sendRequest("tool-update-plan", map[string]any{
+		"method":       "tool_call",
+		"tool":         "update_plan",
+		"tool_call_id": "tc-up-plan",
+		"args": map[string]any{
+			"plan": []map[string]any{{"step": "x", "status": "pending"}},
+		},
+	})
+	if isErr, _ := upPlan["is_error"].(bool); !isErr {
+		t.Fatalf("expected update_plan error in Plan mode, got %+v", upPlan)
+	}
+}
+
+func TestApprovalsChoicesSessionAndPrefixRulePersistence(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("PIG_CODING_AGENT_DIR", filepath.Join(home, ".pig", "agent"))
+	ws := t.TempDir()
+	h, cleanup := startExtensionHarness(t, ws)
+	defer cleanup()
+	h.sendRequest("ev-start", map[string]any{
+		"method":     "event",
+		"event":      "session_start",
+		"handler_id": h.handlers["session_start"],
+		"args":       map[string]any{},
+	})
+
+	// Switch to untrusted so non-read-only commands trigger approval.
+	h.sendRequest("cmd-appr", map[string]any{"method": "command", "tool": "approvals", "args": "untrusted"})
+
+	prefix := []string{"git", "pull"}
+	prefixLabel := ApprovalPrefixOptionLabel(prefix)
+
+	// 1. Choose prefix-rule persistence option via EventToolCall.
+	h.mu.Lock()
+	h.selectQueue = []any{prefixLabel}
+	h.mu.Unlock()
+
+	ev1 := h.sendRequest("ev-tc-1", map[string]any{
+		"method":     "event",
+		"event":      "tool_call",
+		"handler_id": h.handlers["tool_call"],
+		"args": map[string]any{
+			"toolName": "exec_command",
+			"input": map[string]any{
+				"cmd":         "git pull origin main",
+				"prefix_rule": []any{"git", "pull"},
+			},
+		},
+	})
+	if blocked, _ := ev1["block"].(bool); blocked {
+		t.Fatalf("expected prefix-rule approval to allow command, got %+v", ev1)
+	}
+
+	// Verify rules file was written with upstream Starlark format (not ~/.codex/config.toml).
+	rulesPath := DefaultPigRulesPath(ResolvePigConfigPath(home))
+	rawRules, err := os.ReadFile(rulesPath)
+	if err != nil {
+		t.Fatalf("expected rules file at %s: %v", rulesPath, err)
+	}
+	wantRule := `prefix_rule(pattern=["git", "pull"], decision="allow")`
+	if !strings.Contains(string(rawRules), wantRule) {
+		t.Fatalf("rules file %q does not contain %q", string(rawRules), wantRule)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".codex", "config.toml")); err == nil {
+		t.Fatalf("approvals must never create or mutate ~/.codex/config.toml")
+	}
+
+	// 2. Subsequent matching command is auto-approved without prompting (empty selectQueue).
+	ev2 := h.sendRequest("ev-tc-2", map[string]any{
+		"method":     "event",
+		"event":      "tool_call",
+		"handler_id": h.handlers["tool_call"],
+		"args": map[string]any{
+			"toolName": "exec_command",
+			"input":    map[string]any{"cmd": "git pull --rebase"},
+		},
+	})
+	if blocked, _ := ev2["block"].(bool); blocked {
+		t.Fatalf("expected persisted prefix rule to auto-approve matching command, got %+v", ev2)
+	}
+
+	// 3. Session-scoped approval option ("Yes, and don't ask again for this command in this session").
+	h.mu.Lock()
+	h.selectQueue = []any{ApprovalOptYesDontAskSessionCmd}
+	h.mu.Unlock()
+	ev3 := h.sendRequest("ev-tc-3", map[string]any{
+		"method":     "event",
+		"event":      "tool_call",
+		"handler_id": h.handlers["tool_call"],
+		"args": map[string]any{
+			"toolName": "exec_command",
+			"input":    map[string]any{"cmd": "mkdir -p build"},
+		},
+	})
+	if blocked, _ := ev3["block"].(bool); blocked {
+		t.Fatalf("expected session approval to allow command, got %+v", ev3)
+	}
+	ev4 := h.sendRequest("ev-tc-4", map[string]any{
+		"method":     "event",
+		"event":      "tool_call",
+		"handler_id": h.handlers["tool_call"],
+		"args": map[string]any{
+			"toolName": "exec_command",
+			"input":    map[string]any{"cmd": "mkdir -p build"},
+		},
+	})
+	if blocked, _ := ev4["block"].(bool); blocked {
+		t.Fatalf("expected cached session approval to allow repeat command, got %+v", ev4)
+	}
+
+	// 4. Decline option blocks execution.
+	h.mu.Lock()
+	h.selectQueue = []any{ApprovalOptNoContinueWithoutRunning}
+	h.mu.Unlock()
+	ev5 := h.sendRequest("ev-tc-5", map[string]any{
+		"method":     "event",
+		"event":      "tool_call",
+		"handler_id": h.handlers["tool_call"],
+		"args": map[string]any{
+			"toolName": "exec_command",
+			"input":    map[string]any{"cmd": "touch denied.txt"},
+		},
+	})
+	tcr, _ := ev5["_pigToolCallResult"].(map[string]any)
+	if blocked, _ := tcr["block"].(bool); !blocked {
+		t.Fatalf("expected decline option to block command, got %+v", ev5)
+	}
+}
+
+func TestSlashCommandsUpstreamOrderAndParityCommands(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("PIG_CODING_AGENT_DIR", filepath.Join(home, ".pig", "agent"))
+	ws := t.TempDir()
+	subDir := filepath.Join(ws, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h, cleanup := startExtensionHarness(t, ws)
+	defer cleanup()
+	h.sendRequest("ev-start", map[string]any{
+		"method":     "event",
+		"event":      "session_start",
+		"handler_id": h.handlers["session_start"],
+		"args":       map[string]any{},
+	})
+
+	// Check upstream presentation order for core commands.
+	wantOrder := []string{
+		"permissions", "skills", "review", "rename", "new", "resume", "fork",
+		"init", "compact", "plan", "agents", "copy", "export", "diff", "status",
+		"warnings", "cd", "pwd", "cwd", "debug-config", "statusline", "theme",
+		"plugins", "quit", "exit", "rollout", "ps", "stop", "clean", "clear",
+	}
+	lastIdx := -1
+	for _, want := range wantOrder {
+		idx := -1
+		for i, got := range h.commands {
+			if got == want {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			t.Fatalf("missing registered slash command /%s (have %v)", want, h.commands)
+		}
+		if idx <= lastIdx {
+			t.Fatalf("command /%s at index %d violates upstream order (prev index %d)", want, idx, lastIdx)
+		}
+		lastIdx = idx
+	}
+
+	// /pwd and /cwd
+	h.sendRequest("cmd-pwd", map[string]any{"method": "command", "tool": "pwd", "args": ""})
+	if got := strings.TrimSpace(h.lastOutput()); got != ws {
+		t.Fatalf("expected /pwd=%q, got %q", ws, got)
+	}
+	h.sendRequest("cmd-cd", map[string]any{"method": "command", "tool": "cd", "args": "sub"})
+	h.sendRequest("cmd-cwd", map[string]any{"method": "command", "tool": "cwd", "args": ""})
+	if got := strings.TrimSpace(h.lastOutput()); got != subDir {
+		t.Fatalf("expected /cwd=%q after /cd sub, got %q", subDir, got)
+	}
+
+	// /clean alias for /stop
+	h.sendRequest("cmd-clean", map[string]any{"method": "command", "tool": "clean", "args": ""})
+	if !strings.Contains(h.lastOutput(), "No running exec_command sessions") {
+		t.Fatalf("unexpected /clean output: %q", h.lastOutput())
+	}
+
+	// /rollout
+	h.sendRequest("cmd-rollout", map[string]any{"method": "command", "tool": "rollout", "args": ""})
+	if strings.TrimSpace(h.lastOutput()) == "" {
+		t.Fatalf("expected non-empty /rollout output")
+	}
+
+	// /agents
+	h.sendRequest("cmd-agents", map[string]any{"method": "command", "tool": "agents", "args": ""})
+	if !strings.Contains(h.lastOutput(), "Agent Command Center") {
+		t.Fatalf("unexpected /agents output: %q", h.lastOutput())
+	}
+}
+
+// TestAllTenDeclaredToolsEndToEnd exercises every one of the 10 declared tools
+// through the registered tool_call RPC path, including real PTY allocation for
+// exec_command(tty:true) + write_stdin, MCP resource tools through the SDK RPCs,
+// request_permissions, request_user_input, apply_patch, update_plan, and view_image.
+func TestAllTenDeclaredToolsEndToEnd(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("PIG_CODING_AGENT_DIR", filepath.Join(home, ".pig", "agent"))
+	ws := t.TempDir()
+
+	// Write a tiny valid 1x1 PNG for view_image.
+	pngPath := filepath.Join(ws, "dot.png")
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+		0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+		0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+		0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+		0x42, 0x60, 0x82,
+	}
+	if err := os.WriteFile(pngPath, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h, cleanup := startExtensionHarness(t, ws)
+	defer cleanup()
+
+	h.sendRequest("ev-start", map[string]any{
+		"method":     "event",
+		"event":      "session_start",
+		"handler_id": h.handlers["session_start"],
+		"args":       map[string]any{},
+	})
+
+	// 1 & 2. exec_command with tty: true + write_stdin over a real PTY.
+	// Follow upstream unified_exec protocol: poll with write_stdin(chars:"") until output/exit.
+	ttyRes := h.sendRequest("t-exec-tty", map[string]any{
+		"method":       "tool_call",
+		"tool":         "exec_command",
+		"tool_call_id": "tc-tty-1",
+		"args": map[string]any{
+			"cmd":           `test -t 0 && echo "IS_TTY=yes" || echo "IS_TTY=no"; read line; echo "PTY_GOT:$line"`,
+			"shell":         "/bin/sh",
+			"login":         false,
+			"tty":           true,
+			"yield_time_ms": 1000,
+		},
+	})
+	if isErr, _ := ttyRes["is_error"].(bool); isErr {
+		t.Fatalf("exec_command(tty:true) failed: %+v", ttyRes)
+	}
+	ttyDetails, _ := ttyRes["details"].(map[string]any)
+	sidFloat, _ := ttyDetails["session_id"].(float64)
+	if sidFloat <= 0 {
+		t.Fatalf("expected running PTY session_id, got %+v", ttyDetails)
+	}
+	sid := int(sidFloat)
+	ttyCombined, _ := ttyRes["content"].(string)
+	pollDeadline := time.Now().Add(10 * time.Second)
+	for i := 0; !strings.Contains(ttyCombined, "IS_TTY=yes") && time.Now().Before(pollDeadline); i++ {
+		pr := h.sendRequest(fmt.Sprintf("t-tty-poll-%d", i), map[string]any{
+			"method":       "tool_call",
+			"tool":         "write_stdin",
+			"tool_call_id": fmt.Sprintf("tc-tty-poll-%d", i),
+			"args": map[string]any{
+				"session_id":    sid,
+				"chars":         "",
+				"yield_time_ms": 1000,
+			},
+		})
+		if c, _ := pr["content"].(string); c != "" {
+			ttyCombined += "\n" + c
+		}
+	}
+	if !strings.Contains(ttyCombined, "IS_TTY=yes") {
+		t.Fatalf("expected real PTY (IS_TTY=yes), got %q", ttyCombined)
+	}
+	wsRes := h.sendRequest("t-write-stdin-tty", map[string]any{
+		"method":       "tool_call",
+		"tool":         "write_stdin",
+		"tool_call_id": "tc-tty-2",
+		"args": map[string]any{
+			"session_id":    sid,
+			"chars":         "hello-pty\n",
+			"yield_time_ms": 1000,
+		},
+	})
+	wsCombined, _ := wsRes["content"].(string)
+	pollDeadline2 := time.Now().Add(10 * time.Second)
+	for i := 0; !strings.Contains(wsCombined, "PTY_GOT:hello-pty") && time.Now().Before(pollDeadline2); i++ {
+		pr := h.sendRequest(fmt.Sprintf("t-tty-poll2-%d", i), map[string]any{
+			"method":       "tool_call",
+			"tool":         "write_stdin",
+			"tool_call_id": fmt.Sprintf("tc-tty-poll2-%d", i),
+			"args": map[string]any{
+				"session_id":    sid,
+				"chars":         "",
+				"yield_time_ms": 1000,
+			},
+		})
+		if c, _ := pr["content"].(string); c != "" {
+			wsCombined += "\n" + c
+		}
+		if d, _ := pr["details"].(map[string]any); d != nil {
+			if running, ok := d["running"].(bool); ok && !running {
+				break
+			}
+		}
+	}
+	if !strings.Contains(wsCombined, "PTY_GOT:hello-pty") {
+		t.Fatalf("expected PTY_GOT:hello-pty from write_stdin, got %q", wsCombined)
+	}
+	// 3. list_mcp_resources (reaches PiG MCP host RPC mcp.listResources)
+	lmr := h.sendRequest("t-lmr", map[string]any{
+		"method":       "tool_call",
+		"tool":         "list_mcp_resources",
+		"tool_call_id": "tc-lmr",
+		"args":         map[string]any{"server": "docs"},
+	})
+	if isErr, _ := lmr["is_error"].(bool); isErr {
+		t.Fatalf("list_mcp_resources failed: %+v", lmr)
+	}
+	if c, _ := lmr["content"].(string); !strings.Contains(c, "docs://readme") {
+		t.Fatalf("unexpected list_mcp_resources output: %q", c)
+	}
+
+	// 4. list_mcp_resource_templates (reaches mcp.listResourceTemplates)
+	lmrt := h.sendRequest("t-lmrt", map[string]any{
+		"method":       "tool_call",
+		"tool":         "list_mcp_resource_templates",
+		"tool_call_id": "tc-lmrt",
+		"args":         map[string]any{"server": "docs"},
+	})
+	if isErr, _ := lmrt["is_error"].(bool); isErr {
+		t.Fatalf("list_mcp_resource_templates failed: %+v", lmrt)
+	}
+	if c, _ := lmrt["content"].(string); !strings.Contains(c, "docs://{slug}") {
+		t.Fatalf("unexpected list_mcp_resource_templates output: %q", c)
+	}
+
+	// 5. read_mcp_resource (reaches mcp.readResource)
+	rmr := h.sendRequest("t-rmr", map[string]any{
+		"method":       "tool_call",
+		"tool":         "read_mcp_resource",
+		"tool_call_id": "tc-rmr",
+		"args":         map[string]any{"server": "docs", "uri": "docs://readme"},
+	})
+	if isErr, _ := rmr["is_error"].(bool); isErr {
+		t.Fatalf("read_mcp_resource failed: %+v", rmr)
+	}
+	if c, _ := rmr["content"].(string); !strings.Contains(c, "hello from mcp resource") {
+		t.Fatalf("unexpected read_mcp_resource output: %q", c)
+	}
+
+	// 6. update_plan (in Default mode)
+	up := h.sendRequest("t-up", map[string]any{
+		"method":       "tool_call",
+		"tool":         "update_plan",
+		"tool_call_id": "tc-up",
+		"args": map[string]any{
+			"plan": []map[string]any{{"step": "Verify tools", "status": "in_progress"}},
+		},
+	})
+	if isErr, _ := up["is_error"].(bool); isErr {
+		t.Fatalf("update_plan failed: %+v", up)
+	}
+
+	// 7. request_user_input (in Plan mode)
+	h.sendRequest("cmd-plan-on", map[string]any{"method": "command", "tool": "plan", "args": "on"})
+	h.mu.Lock()
+	h.selectQueue = []any{"Yes (Recommended) — Proceed with test"}
+	h.mu.Unlock()
+	rui := h.sendRequest("t-rui", map[string]any{
+		"method":       "tool_call",
+		"tool":         "request_user_input",
+		"tool_call_id": "tc-rui",
+		"args": map[string]any{
+			"questions": []map[string]any{{
+				"id":       "confirm",
+				"header":   "Confirm",
+				"question": "Proceed?",
+				"options": []map[string]any{
+					{"label": "Yes (Recommended)", "description": "Proceed with test"},
+					{"label": "No", "description": "Skip"},
+				},
+			}},
+		},
+	})
+	if isErr, _ := rui["is_error"].(bool); isErr {
+		t.Fatalf("request_user_input failed: %+v", rui)
+	}
+	if c, _ := rui["content"].(string); !strings.Contains(c, "Yes (Recommended)") {
+		t.Fatalf("unexpected request_user_input output: %q", c)
+	}
+	h.sendRequest("cmd-plan-off", map[string]any{"method": "command", "tool": "plan", "args": "off"})
+
+	// 8. request_permissions
+	h.mu.Lock()
+	h.selectQueue = []any{ApprovalOptPermGrantSession}
+	h.mu.Unlock()
+	rp := h.sendRequest("t-rp", map[string]any{
+		"method":       "tool_call",
+		"tool":         "request_permissions",
+		"tool_call_id": "tc-rp",
+		"args": map[string]any{
+			"reason": "Need network access for package install",
+			"permissions": map[string]any{
+				"network": map[string]any{"enabled": true},
+			},
+		},
+	})
+	if isErr, _ := rp["is_error"].(bool); isErr {
+		t.Fatalf("request_permissions failed: %+v", rp)
+	}
+	if c, _ := rp["content"].(string); !strings.Contains(c, `"scope":"session"`) || !strings.Contains(c, `"enabled":true`) {
+		t.Fatalf("unexpected request_permissions output: %q", c)
+	}
+
+	// 9. apply_patch
+	ap := h.sendRequest("t-ap", map[string]any{
+		"method":       "tool_call",
+		"tool":         "apply_patch",
+		"tool_call_id": "tc-ap",
+		"args": map[string]any{
+			"input": "*** Begin Patch\n*** Add File: hello.txt\n+hello world\n*** End Patch",
+		},
+	})
+	if isErr, _ := ap["is_error"].(bool); isErr {
+		t.Fatalf("apply_patch failed: %+v", ap)
+	}
+	if raw, err := os.ReadFile(filepath.Join(ws, "hello.txt")); err != nil || string(raw) != "hello world\n" {
+		t.Fatalf("apply_patch did not write file: err=%v got=%q", err, string(raw))
+	}
+
+	// 10. view_image
+	vi := h.sendRequest("t-vi", map[string]any{
+		"method":       "tool_call",
+		"tool":         "view_image",
+		"tool_call_id": "tc-vi",
+		"args":         map[string]any{"path": "dot.png"},
+	})
+	if isErr, _ := vi["is_error"].(bool); isErr {
+		t.Fatalf("view_image failed: %+v", vi)
+	}
+	if d, _ := vi["details"].(map[string]any); !strings.HasPrefix(fmt.Sprint(d["image_url"]), "data:image/png;base64,") {
+		t.Fatalf("expected data:image/png;base64,... in view_image details, got %+v", d)
+	}
+}

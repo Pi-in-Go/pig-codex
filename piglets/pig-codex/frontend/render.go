@@ -524,30 +524,12 @@ func (s *codexSession) renderCodexHeaderCardLocked(cols int) []string {
 	dir := s.relativizeCwdLocked(s.effectiveCwdLocked())
 	titleLine := "  " + s.style(pal.fgAccent, ">_ ") + s.style(pal.fgPrimary+ansiBold, "PiG-Codex") + " " + s.style(ansiDim+pal.fgMuted, "("+version+")")
 	dirLine := "     " + s.style(ansiDim+pal.fgMuted, dir)
-	introLine := "  " + s.style(pal.fgSubtle, "To get started, describe a task or try one of these commands:")
 
-	cmds := [][2]string{
-		{"/init", "create an AGENTS.md file with instructions for PiG-Codex"},
-		{"/status", "show current session configuration"},
-		{"/permissions", "choose what PiG-Codex is allowed to do"},
-		{"/model", "choose what model and reasoning effort to use"},
-		{"/review", "review any changes and find issues"},
-	}
-
-	lines := make([]string, 0, 11)
-	lines = append(lines,
+	return []string{
 		"",
 		tui.TruncateToWidth(titleLine, cols, "…", false),
 		tui.TruncateToWidth(dirLine, cols, "…", false),
-		"",
-		tui.TruncateToWidth(introLine, cols, "…", false),
-		"",
-	)
-	for _, c := range cmds {
-		row := "  " + s.style(pal.fgPrimary, c[0]) + " " + s.style(ansiDim+pal.fgMuted, "- "+c[1])
-		lines = append(lines, tui.TruncateToWidth(row, cols, "…", false))
 	}
-	return lines
 }
 
 func (s *codexSession) relativizeCwdLocked(cwd string) string {
@@ -1218,7 +1200,8 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 		editor = &fe.Editor{Placeholder: "Ask PiG-Codex to do anything", Sendable: true}
 	}
 
-	footerLines := s.renderCodexFooterLocked(cols, working)
+	composerHasText := editor != nil && editor.Text != ""
+	footerLines := s.renderCodexFooterLocked(cols, working, composerHasText)
 	if rows <= 5 && len(footerLines) > 1 {
 		// At ultra-compact heights (e.g. 18x5), keep 3 composer rows + 2 footer rows = 5 rows!
 		// That fits exactly in 5 rows; only trim if rows < 5.
@@ -1394,22 +1377,12 @@ func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, c
 	_ = working
 	pal := s.paletteLocked()
 
-	isBashMode := strings.HasPrefix(ed.Text, "!")
-	promptGlyph := " › "
+	promptGlyph := "› "
 	promptStyle := pal.fgPrimary + ansiBold
-	if isBashMode {
-		promptGlyph = " ! "
+	if strings.HasPrefix(ed.Text, "!") {
 		promptStyle = pal.fgError + ansiBold
 	}
 	promptW := tui.VisibleWidth(promptGlyph)
-	if cols <= promptW+2 {
-		if isBashMode {
-			promptGlyph = "! "
-		} else {
-			promptGlyph = "› "
-		}
-		promptW = tui.VisibleWidth(promptGlyph)
-	}
 	rightMargin := 1
 	textAvail := max(1, cols-promptW-rightMargin)
 
@@ -1855,51 +1828,32 @@ func computeWindow(total, selected, budget int) (start, end, above, below int) {
 //
 //	Line 1:  <Model> <effort> · <cwd relativized to ~> [· <gitBranch>] [· ctx <N>%] [· <sandbox>]
 //	Line 2:  ← for agents · ? for shortcuts        [⚠ N warning · f2 to view | Plan mode (shift+tab)]
-func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working) []string {
-	// Line 1: actual values (never raw statusline item IDs).
-	model := s.effectiveModelLocked()
-	effort := s.effectiveEffortLocked()
-	cwd := s.relativizeCwdLocked(s.effectiveCwdLocked())
-
-	segments := make([]string, 0, 5)
-	if model != "" {
-		if effort != "" {
-			segments = append(segments, model+" "+effort)
-		} else {
-			segments = append(segments, model)
-		}
-	}
-	if cwd != "" {
-		segments = append(segments, cwd)
-	}
-	if branch := s.effectiveGitBranchLocked(); branch != "" {
-		if s.codexState.GitDirty {
-			branch += "*"
-		}
-		segments = append(segments, branch)
-	}
-	if s.lastFooter != nil && !s.lastFooter.ContextUsage.Unknown && s.lastFooter.ContextUsage.ContextWindow > 0 {
-		pct := int(s.lastFooter.ContextUsage.Percent + 0.5)
-		if pct > 0 {
-			segments = append(segments, fmt.Sprintf("ctx %d%%", pct))
-		}
-	}
-	if sandbox := s.effectiveSandboxLocked(); sandbox == "read-only" || sandbox == "danger-full-access" {
-		segments = append(segments, sandbox)
-	}
-
+func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working, composerHasText bool) []string {
+	// Line 1: render configured statusline items in order (upstream status_line items).
+	segments := s.renderStatuslineSegmentsLocked()
 	pal := s.paletteLocked()
 	line1Text := "  " + strings.Join(segments, " · ")
 	line1 := s.style(pal.fgMuted, tui.TruncateToWidth(line1Text, cols, "…", false))
 
+	warns := s.activeWarningsLocked()
+	if composerHasText && working == nil && len(warns) == 0 && !s.codexState.PlanMode {
+		// Upstream hides the shortcut hint line while typing in the composer.
+		return []string{line1}
+	}
+
 	// Line 2: left hint + right-aligned warning badge or plan mode indicator.
-	leftText := "  ← for agents · ? for shortcuts"
+	// Upstream shows "← for agents · ? for shortcuts" when >1 sessions/agents exist, else "? for shortcuts".
+	leftText := "  ? for shortcuts"
+	if len(s.codexState.Sessions) > 1 {
+		leftText = "  ← for agents · ? for shortcuts"
+	}
+	if composerHasText && working == nil {
+		leftText = ""
+	}
 	if working != nil {
 		leftText = "  esc to interrupt"
 	}
 	left := s.style(ansiDim+pal.fgMuted, leftText)
-
-	warns := s.activeWarningsLocked()
 	right := ""
 	if s.codexState.PlanMode && len(warns) > 0 {
 		word := "warning"
@@ -1936,6 +1890,87 @@ func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working) []
 	}
 
 	return []string{line1, line2}
+}
+
+// renderStatuslineSegmentsLocked formats upstream StatusLineItem values from
+// CodexState.Statusline (defaulting to model-with-reasoning + current-dir + git-branch).
+func (s *codexSession) renderStatuslineSegmentsLocked() []string {
+	items := s.codexState.Statusline
+	if len(items) == 0 {
+		items = []string{"model-with-reasoning", "current-dir", "git-branch", "context-used", "sandbox"}
+	}
+	model := s.effectiveModelLocked()
+	effort := s.effectiveEffortLocked()
+	cwd := s.relativizeCwdLocked(s.effectiveCwdLocked())
+	branch := s.effectiveGitBranchLocked()
+	sandbox := s.effectiveSandboxLocked()
+	approval := s.effectiveApprovalLocked()
+
+	segments := make([]string, 0, len(items))
+	for _, raw := range items {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "model-with-reasoning":
+			if model != "" {
+				if effort != "" {
+					segments = append(segments, model+" "+effort)
+				} else {
+					segments = append(segments, model)
+				}
+			}
+		case "model-name", "model":
+			if model != "" {
+				segments = append(segments, model)
+			}
+		case "reasoning-effort", "effort":
+			if effort != "" {
+				segments = append(segments, effort)
+			}
+		case "current-dir", "cwd", "project-root":
+			if cwd != "" {
+				segments = append(segments, cwd)
+			}
+		case "git-branch", "branch":
+			if branch != "" {
+				if s.codexState.GitDirty {
+					segments = append(segments, branch+"*")
+				} else {
+					segments = append(segments, branch)
+				}
+			}
+		case "context-used", "context-remaining":
+			if s.lastFooter != nil && !s.lastFooter.ContextUsage.Unknown && s.lastFooter.ContextUsage.ContextWindow > 0 {
+				pct := int(s.lastFooter.ContextUsage.Percent + 0.5)
+				if pct > 0 {
+					segments = append(segments, fmt.Sprintf("ctx %d%%", pct))
+				}
+			}
+		case "sandbox", "sandbox-mode":
+			if sandbox == "read-only" || sandbox == "danger-full-access" {
+				segments = append(segments, sandbox)
+			}
+		case "approval-policy", "permissions":
+			if approval != "" {
+				segments = append(segments, approval)
+			}
+		case "profile":
+			if s.codexState.Profile != "" {
+				segments = append(segments, "profile:"+s.codexState.Profile)
+			}
+		case "codex-version", "version":
+			if s.codexState.Version != "" {
+				segments = append(segments, "v"+strings.TrimPrefix(s.codexState.Version, "v"))
+			}
+		case "plan-mode":
+			if s.codexState.PlanMode {
+				segments = append(segments, "plan")
+			}
+		case "active-procs", "processes":
+			if n := len(s.codexState.ActiveProcs); n > 0 {
+				segments = append(segments, fmt.Sprintf("%d proc", n))
+			}
+		}
+	}
+	return segments
 }
 
 func (s *codexSession) effectiveModelLocked() string {

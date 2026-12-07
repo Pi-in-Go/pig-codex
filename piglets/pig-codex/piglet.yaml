@@ -31,9 +31,11 @@ strip:
     - /debug
     - /hotkeys
     - /import
+    - /name
     - /reload
     - /scoped-models
     - /session
+    - /settings
     - /share
     - /thinking
     - /tree

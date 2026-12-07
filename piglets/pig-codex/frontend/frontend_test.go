@@ -141,7 +141,7 @@ func TestStartupSizeAndAltScreenGuards(t *testing.T) {
 }
 
 func TestCodexStateExtractionNoJSONLeakAndTwoLineFooter(t *testing.T) {
-	cs, _ := openTestSession(t, 100, 28, map[string]string{"HOME": "/Users/tester"})
+	cs, _ := openTestSession(t, 100, 28, map[string]string{"HOME": "/home/tester"})
 
 	state := CodexState{
 		Model:          "gpt-6.1-sol",
@@ -149,11 +149,12 @@ func TestCodexStateExtractionNoJSONLeakAndTwoLineFooter(t *testing.T) {
 		ApprovalPolicy: "on-request",
 		SandboxMode:    "danger-full-access",
 		PlanMode:       true,
-		Cwd:            "/Users/tester/work/app",
+		Cwd:            "/home/tester/work/app",
 		GitBranch:      "feat/codex",
 		GitDirty:       true,
 		Version:        "0.1.0",
-		Statusline:     []string{"model", "effort", "permissions", "git", "cwd"},
+		Statusline:     []string{"model-with-reasoning", "current-dir", "git-branch", "context-used", "sandbox"},
+		Sessions:       []SessionSummary{{ID: "s1", Source: "pig", Title: "Current", Status: "ready", Active: true}, {ID: "s2", Source: "codex", Title: "Other", Status: "inactive"}},
 	}
 	rawJSON, err := json.Marshal(state)
 	if err != nil {
@@ -210,7 +211,6 @@ func TestCodexStateExtractionNoJSONLeakAndTwoLineFooter(t *testing.T) {
 	for _, want := range []string{
 		">_ PiG-Codex (v0.1.0)",
 		"~/work/app",
-		"To get started, describe a task or try one of these commands:",
 		"Ask PiG-Codex to do anything",
 		"gpt-6.1-sol medium · ~/work/app · feat/codex* · ctx 42% · danger-full-access",
 		"← for agents · ? for shortcuts",
@@ -510,12 +510,12 @@ func TestKittyKeysAndKeyReleaseIgnored(t *testing.T) {
 }
 
 func TestStockBannerSuppressionAndWarningCaptureToF2Drawer(t *testing.T) {
-	cs, _ := openTestSession(t, 100, 32, map[string]string{"HOME": "/Users/tester"})
+	cs, _ := openTestSession(t, 100, 32, map[string]string{"HOME": "/home/tester"})
 
 	state := CodexState{
 		Model:    "gpt-6.1-sol",
 		Effort:   "medium",
-		Cwd:      "/Users/tester",
+		Cwd:      "/home/tester",
 		Version:  "0.1.0",
 		Warnings: []string{"Codex config deprecated key"},
 	}
@@ -693,8 +693,8 @@ func TestShortcutsDrawerToggleAndFlatShadedComposer(t *testing.T) {
 	cs.mu.Lock()
 	baseLines, curRow, curCol, showCur := cs.renderFrameLocked(90, 28)
 	cs.mu.Unlock()
-	if !showCur || curRow < 0 || curCol != 3 {
-		t.Fatalf("expected cursor at col 3 (after ' › '), got show=%v row=%d col=%d", showCur, curRow, curCol)
+	if !showCur || curRow < 0 || curCol != 2 {
+		t.Fatalf("expected cursor at col 2 (after '› '), got show=%v row=%d col=%d", showCur, curRow, curCol)
 	}
 	if !strings.Contains(strings.Join(baseLines, "\n"), bgComposer) {
 		t.Fatalf("expected flat shaded composer background SGR %q", bgComposer)
@@ -1101,7 +1101,7 @@ func TestCommandCenterSplitNavigationGroupingFilterAndTakeover(t *testing.T) {
 		Columns: 120,
 		Getenv: func(k string) string {
 			if k == "HOME" {
-				return "/Users/tester"
+				return "/home/tester"
 			}
 			return ""
 		},
@@ -1122,14 +1122,14 @@ func TestCommandCenterSplitNavigationGroupingFilterAndTakeover(t *testing.T) {
 	state := CodexState{
 		Model:   "gpt-6.1-sol",
 		Effort:  "medium",
-		Cwd:     "/Users/tester/PiG-launch-newer",
+		Cwd:     "/home/tester/PiG-launch-newer",
 		Version: "0.1.0",
 		Sessions: []SessionSummary{
 			{
 				ID:     "pig-active-1",
 				Source: "pig",
 				Title:  "Active PiG task",
-				Cwd:    "/Users/tester",
+				Cwd:    "/home/tester",
 				Status: "ready",
 				Active: true,
 			},
@@ -1137,18 +1137,18 @@ func TestCommandCenterSplitNavigationGroupingFilterAndTakeover(t *testing.T) {
 				ID:        "codex-rollout-42",
 				Source:    "codex",
 				Title:     "Fix auth regression",
-				Cwd:       "/Users/tester",
+				Cwd:       "/home/tester",
 				Status:    "needs_you",
-				CodexPath: "/Users/tester/.codex/sessions/2026/12/04/rollout-42.jsonl",
+				CodexPath: "/home/tester/.codex/sessions/2026/12/04/rollout-42.jsonl",
 			},
 			{
 				ID:        "linked-99",
 				Source:    "linked",
 				Title:     "Refactor sidebar",
-				Cwd:       "/Users/tester/PiG-launch-newer",
+				Cwd:       "/home/tester/PiG-launch-newer",
 				Status:    "working",
-				CodexPath: "/Users/tester/.codex/sessions/2026/12/04/rollout-99.jsonl",
-				PigPath:   "/Users/tester/.pig/sessions/linked-99.jsonl",
+				CodexPath: "/home/tester/.codex/sessions/2026/12/04/rollout-99.jsonl",
+				PigPath:   "/home/tester/.pig/sessions/linked-99.jsonl",
 			},
 		},
 	}
@@ -1268,13 +1268,13 @@ func TestCommandCenterSplitNavigationGroupingFilterAndTakeover(t *testing.T) {
 }
 
 func TestCommandCenterNarrowFullscreenFallback(t *testing.T) {
-	cs, _ := openTestSession(t, 72, 24, map[string]string{"HOME": "/Users/tester"})
+	cs, _ := openTestSession(t, 72, 24, map[string]string{"HOME": "/home/tester"})
 	state := CodexState{
 		Model:   "gpt-6.1-sol",
 		Version: "0.1.0",
-		Cwd:     "/Users/tester",
+		Cwd:     "/home/tester",
 		Sessions: []SessionSummary{
-			{ID: "s1", Source: "codex", Title: "Narrow session", Cwd: "/Users/tester", Status: "ready", Active: true},
+			{ID: "s1", Source: "codex", Title: "Narrow session", Cwd: "/home/tester", Status: "ready", Active: true},
 		},
 	}
 	rawJSON, _ := json.Marshal(state)

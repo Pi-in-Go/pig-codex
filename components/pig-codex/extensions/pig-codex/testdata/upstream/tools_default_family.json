@@ -1,0 +1,439 @@
+{
+  "_note": "Generated from pinned upstream openai/codex commit b5f14a17b37bfe554022d900ba130227377fc5f1: codex-rs/core/src/tools/handlers/{shell_spec.rs,mcp_resource_spec.rs,plan_spec.rs,request_user_input_spec.rs,apply_patch_spec.rs,view_image_spec.rs}, codex-rs/core/assets/tools/apply_patch.lark, and codex-rs/core/src/tools/spec_plan.rs (default POSIX model family).",
+  "tools": [
+    {
+      "description": "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
+      "kind": "function",
+      "name": "exec_command",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "chunk_id": {
+            "description": "Chunk identifier included when the response reports one.",
+            "type": "string"
+          },
+          "exit_code": {
+            "description": "Process exit code when the command finished during this call.",
+            "type": "number"
+          },
+          "original_token_count": {
+            "description": "Approximate token count before output truncation.",
+            "type": "number"
+          },
+          "output": {
+            "description": "Command output text, possibly truncated.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "Session identifier to pass to write_stdin when the process is still running.",
+            "type": "number"
+          },
+          "wall_time_seconds": {
+            "description": "Elapsed wall time spent waiting for output in seconds.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "wall_time_seconds",
+          "output"
+        ],
+        "type": "object"
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "cmd": {
+            "description": "Shell command to execute.",
+            "type": "string"
+          },
+          "justification": {
+            "description": "User-facing approval question for `require_escalated`; omit otherwise.",
+            "type": "string"
+          },
+          "login": {
+            "description": "Request login-shell startup. Omit to inherit.",
+            "type": "boolean"
+          },
+          "max_output_tokens": {
+            "description": "Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.",
+            "type": "number"
+          },
+          "prefix_rule": {
+            "description": "Reusable approval prefix for `cmd`, only with `sandbox_permissions: \"require_escalated\"`; for example [\"git\", \"pull\"].",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sandbox_permissions": {
+            "description": "Per-command sandbox override. Defaults to `use_default`; use `require_escalated` for unsandboxed execution.",
+            "enum": [
+              "use_default",
+              "require_escalated"
+            ],
+            "type": "string"
+          },
+          "shell": {
+            "description": "Shell binary to launch. Defaults to the user's default shell.",
+            "type": "string"
+          },
+          "tty": {
+            "description": "True allocates a PTY for the command; false or omitted uses plain pipes.",
+            "type": "boolean"
+          },
+          "workdir": {
+            "description": "Working directory for the command. Defaults to the turn cwd.",
+            "type": "string"
+          },
+          "yield_time_ms": {
+            "description": "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "cmd"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Writes characters to an existing unified exec session and returns recent output.",
+      "kind": "function",
+      "name": "write_stdin",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "chunk_id": {
+            "description": "Chunk identifier included when the response reports one.",
+            "type": "string"
+          },
+          "exit_code": {
+            "description": "Process exit code when the command finished during this call.",
+            "type": "number"
+          },
+          "original_token_count": {
+            "description": "Approximate token count before output truncation.",
+            "type": "number"
+          },
+          "output": {
+            "description": "Command output text, possibly truncated.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "Session identifier to pass to write_stdin when the process is still running.",
+            "type": "number"
+          },
+          "wall_time_seconds": {
+            "description": "Elapsed wall time spent waiting for output in seconds.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "wall_time_seconds",
+          "output"
+        ],
+        "type": "object"
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chars": {
+            "description": "Bytes to write to stdin. Defaults to empty, which polls without writing.",
+            "type": "string"
+          },
+          "max_output_tokens": {
+            "description": "Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.",
+            "type": "number"
+          },
+          "session_id": {
+            "description": "Identifier of the running unified exec session.",
+            "type": "number"
+          },
+          "yield_time_ms": {
+            "description": "Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-300000 ms by default.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Lists resources provided by MCP servers. Resources allow servers to share data that provides context to language models, such as files, database schemas, or application-specific information. Prefer resources over web search when possible.",
+      "kind": "function",
+      "name": "list_mcp_resources",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "Opaque cursor from a previous list_mcp_resources call; omit for the first page.",
+            "type": "string"
+          },
+          "server": {
+            "description": "MCP server name. Omit to list resources from every configured server.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Lists resource templates provided by MCP servers. Parameterized resource templates allow servers to share data that takes parameters and provides context to language models, such as files, database schemas, or application-specific information. Prefer resource templates over web search when possible.",
+      "kind": "function",
+      "name": "list_mcp_resource_templates",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "Opaque cursor from a previous list_mcp_resource_templates call; omit for the first page.",
+            "type": "string"
+          },
+          "server": {
+            "description": "MCP server name. Omit to list resource templates from every configured server.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Read a specific resource from an MCP server given the server name and resource URI.",
+      "kind": "function",
+      "name": "read_mcp_resource",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "server": {
+            "description": "MCP server name exactly as configured. Must match the 'server' field returned by list_mcp_resources.",
+            "type": "string"
+          },
+          "uri": {
+            "description": "Resource URI to read. Must be one of the URIs returned by list_mcp_resources.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server",
+          "uri"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Updates the task plan.\nProvide an optional explanation and a list of plan items, each with a step and status.\nAt most one step can be in_progress at a time.\n",
+      "kind": "function",
+      "name": "update_plan",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "explanation": {
+            "description": "Optional explanation for this plan update.",
+            "type": "string"
+          },
+          "plan": {
+            "description": "The list of steps",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "status": {
+                  "description": "Step status.",
+                  "enum": [
+                    "pending",
+                    "in_progress",
+                    "completed"
+                  ],
+                  "type": "string"
+                },
+                "step": {
+                  "description": "Task step text.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "step",
+                "status"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Request user input for one to three short questions and wait for the response. This tool is only available in Plan mode.",
+      "exposure": "model-only",
+      "kind": "function",
+      "name": "request_user_input",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "questions": {
+            "description": "Questions to show the user. Prefer 1 and do not exceed 3",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "header": {
+                  "description": "Short header label shown in the UI (12 or fewer chars).",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "Stable identifier for mapping answers (snake_case).",
+                  "type": "string"
+                },
+                "options": {
+                  "description": "Provide 2-3 mutually exclusive choices. Put the recommended option first and suffix its label with \"(Recommended)\". Do not include an \"Other\" option in this list; the client will add a free-form \"Other\" option automatically.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "description": {
+                        "description": "One short sentence explaining impact/tradeoff if selected.",
+                        "type": "string"
+                      },
+                      "label": {
+                        "description": "User-facing label (1-5 words).",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "label",
+                      "description"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "description": "Single-sentence prompt shown to the user.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "header",
+                "question",
+                "options"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "questions"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Request additional filesystem or network permissions from the user and wait for the client to grant a subset of the requested permission profile. Use environment_id to target a specific attached environment; omit it to use the primary environment. Relative filesystem paths resolve against the selected environment cwd. Granted permissions apply automatically to later shell-like commands in the current turn, or for the rest of the session if the client approves them at session scope.",
+      "kind": "function",
+      "name": "request_permissions",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "environment_id": {
+            "description": "Environment id from <environment_context>. Omit to use the primary environment.",
+            "type": "string"
+          },
+          "permissions": {
+            "additionalProperties": false,
+            "description": "Filesystem or network access request.",
+            "properties": {
+              "file_system": {
+                "additionalProperties": false,
+                "description": "Filesystem access request.",
+                "properties": {
+                  "read": {
+                    "description": "Absolute paths to grant read access; omit when none are needed.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "write": {
+                    "description": "Absolute paths to grant write access; omit when none are needed.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "network": {
+                "additionalProperties": false,
+                "description": "Network access request.",
+                "properties": {
+                  "enabled": {
+                    "description": "True requests network access; false or omitted requests none.",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "reason": {
+            "description": "Optional short explanation for why additional permissions are needed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "permissions"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "constrained_sampling": {
+        "type": "grammar",
+        "variants": {
+          "openai_lark": "start: begin_patch hunk+ end_patch\nbegin_patch: \"*** Begin Patch\" LF\nend_patch: \"*** End Patch\" LF?\n\nhunk: add_hunk | delete_hunk | update_hunk\nadd_hunk: \"*** Add File: \" filename LF add_line+\ndelete_hunk: \"*** Delete File: \" filename LF\nupdate_hunk: \"*** Update File: \" filename LF change_move? change?\n\nfilename: /(.+)/\nadd_line: \"+\" /(.*)/ LF -> line\n\nchange_move: \"*** Move to: \" filename LF\nchange: (change_context | change_line)+ eof_line?\nchange_context: (\"@@\" | \"@@ \" /(.+)/) LF\nchange_line: (\"+\" | \"-\" | \" \") /(.*)/ LF\neof_line: \"*** End of File\" LF\n\n%import common.LF\n"
+        }
+      },
+      "description": "The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON.",
+      "kind": "freeform",
+      "name": "apply_patch"
+    },
+    {
+      "description": "View a local image file from the filesystem when visual inspection is needed. Use this for images already available on disk.",
+      "kind": "function",
+      "name": "view_image",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "image_url": {
+            "description": "Data URL for the loaded image.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "image_url"
+        ],
+        "type": "object"
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Local filesystem path to an image file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "upstream_commit": "b5f14a17b37bfe554022d900ba130227377fc5f1"
+}

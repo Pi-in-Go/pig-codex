@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -617,6 +618,25 @@ func (h *testHost) handleHostCall(id, method string, args map[string]any) {
 		result = map[string]any{}
 	case "switchSession":
 		result = map[string]any{"cancelled": false}
+	case "mcp.listResources":
+		result = map[string]any{
+			"resources": []map[string]any{
+				{"server": "docs", "uri": "docs://readme", "name": "README", "mimeType": "text/markdown"},
+			},
+		}
+	case "mcp.listResourceTemplates":
+		result = map[string]any{
+			"resourceTemplates": []map[string]any{
+				{"server": "docs", "uriTemplate": "docs://{slug}", "name": "DocBySlug"},
+			},
+		}
+	case "mcp.readResource":
+		uri, _ := args["uri"].(string)
+		result = map[string]any{
+			"contents": []map[string]any{
+				{"uri": uri, "mimeType": "text/plain", "text": "hello from mcp resource"},
+			},
+		}
 	}
 	raw, _ := json.Marshal(result)
 	cr, _ := json.Marshal(map[string]any{"result": json.RawMessage(raw)})
@@ -782,15 +802,15 @@ func TestExtensionLifecycleToolsAndSlashCommands(t *testing.T) {
 		t.Fatalf("expected sandbox=read-only after /sandbox read-only")
 	}
 
-	// shell_command must now refuse mutating command under read-only sandbox.
+	// exec_command must now refuse mutating command under read-only sandbox.
 	shRes := h.sendRequest("tool-shell-ro", map[string]any{
 		"method":       "tool_call",
-		"tool":         "shell_command",
+		"tool":         "exec_command",
 		"tool_call_id": "tc-2",
-		"args":         map[string]any{"command": "touch should-fail.txt"},
+		"args":         map[string]any{"cmd": "touch should-fail.txt"},
 	})
 	if isErr, _ := shRes["is_error"].(bool); !isErr {
-		t.Fatalf("expected shell_command to be blocked in read-only sandbox, got %+v", shRes)
+		t.Fatalf("expected exec_command to be blocked in read-only sandbox, got %+v", shRes)
 	}
 
 	// /diff outside a git repo returns "Not a git repository."
@@ -952,7 +972,9 @@ func TestNewCommandsAndToolsParity(t *testing.T) {
 			"tool_call_id": "tc-exec-1",
 			"args": map[string]any{
 				"cmd":           "while IFS= read -r line; do echo \"GOT:$line\"; done",
-				"yield_time_ms": 100,
+				"shell":         "/bin/sh",
+				"login":         false,
+				"yield_time_ms": 250,
 			},
 		})
 		details, _ := execRes["details"].(map[string]any)
@@ -968,7 +990,7 @@ func TestNewCommandsAndToolsParity(t *testing.T) {
 			t.Fatalf("expected /ps to list session #1, got %q", out)
 		}
 
-		// write_stdin sends input and receives echoed output.
+		// write_stdin sends input and polls with empty chars until echoed output arrives (upstream protocol).
 		stdinRes := h.sendRequest("tool-stdin", map[string]any{
 			"method":       "tool_call",
 			"tool":         "write_stdin",
@@ -976,14 +998,29 @@ func TestNewCommandsAndToolsParity(t *testing.T) {
 			"args": map[string]any{
 				"session_id":    sid,
 				"chars":         "ping-codex\n",
-				"yield_time_ms": 200,
+				"yield_time_ms": 1000,
 			},
 		})
-		content, _ := stdinRes["content"].(string)
-		if !strings.Contains(content, "GOT:ping-codex") {
-			t.Fatalf("expected echoed output from write_stdin, got %q", content)
+		combined, _ := stdinRes["content"].(string)
+		deadline := time.Now().Add(10 * time.Second)
+		for poll := 0; !strings.Contains(combined, "GOT:ping-codex") && time.Now().Before(deadline); poll++ {
+			pollRes := h.sendRequest(fmt.Sprintf("tool-stdin-poll-%d", poll), map[string]any{
+				"method":       "tool_call",
+				"tool":         "write_stdin",
+				"tool_call_id": fmt.Sprintf("tc-stdin-poll-%d", poll),
+				"args": map[string]any{
+					"session_id":    sid,
+					"chars":         "",
+					"yield_time_ms": 1000,
+				},
+			})
+			if c, _ := pollRes["content"].(string); c != "" {
+				combined += "\n" + c
+			}
 		}
-
+		if !strings.Contains(combined, "GOT:ping-codex") {
+			t.Fatalf("expected echoed output from write_stdin, got %q", combined)
+		}
 		// /stop terminates the running session.
 		h.sendRequest("cmd-stop", map[string]any{"method": "command", "tool": "stop", "args": "all"})
 		if out := h.lastOutput(); !strings.Contains(out, "Stopped 1") {
@@ -991,9 +1028,10 @@ func TestNewCommandsAndToolsParity(t *testing.T) {
 		}
 	}
 
-	// Upstream request_user_input questions[] schema.
+	// Upstream request_user_input is only available in Plan mode and requires options.
+	h.sendRequest("cmd-plan-on", map[string]any{"method": "command", "tool": "plan", "args": "on"})
 	h.mu.Lock()
-	h.selectQueue = []any{"PostgreSQL — Relational database"}
+	h.selectQueue = []any{"PostgreSQL — Relational database", "Other (type custom answer)"}
 	h.inputQueue = []any{"custom-db"}
 	h.mu.Unlock()
 	ruiRes := h.sendRequest("tool-rui", map[string]any{
@@ -1015,6 +1053,10 @@ func TestNewCommandsAndToolsParity(t *testing.T) {
 					"id":       "name",
 					"header":   "Name",
 					"question": "Database name?",
+					"options": []map[string]any{
+						{"label": "app_db", "description": "Default app database"},
+						{"label": "main_db", "description": "Primary database"},
+					},
 				},
 			},
 		},
@@ -1034,6 +1076,7 @@ func TestNewCommandsAndToolsParity(t *testing.T) {
 	if len(ruiOut.Answers["name"].Answers) != 1 || ruiOut.Answers["name"].Answers[0] != "custom-db" {
 		t.Fatalf("unexpected name answer: %+v", ruiOut.Answers["name"])
 	}
+	h.sendRequest("cmd-plan-off", map[string]any{"method": "command", "tool": "plan", "args": "off"})
 }
 
 func TestAgentsDiscoveryFirstMatchAndBudget(t *testing.T) {
