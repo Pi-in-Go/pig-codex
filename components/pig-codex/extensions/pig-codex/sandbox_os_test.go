@@ -124,20 +124,25 @@ func TestRealOSSandboxContainment(t *testing.T) {
 	}
 }
 
-// TestRealLinuxBwrapContainment runs real bwrap processes on Linux when bwrap
-// is on PATH (and skips with a reason on non-Linux or when bwrap is absent or
-// user namespaces are blocked in the container).
+// TestRealLinuxBwrapContainment runs real bwrap processes on Linux. Without
+// bwrap, or where user namespaces are blocked, it is skipped; with
+// PIG_CODEX_REQUIRE_OS_SANDBOX=1 (set in CI) that is a failure, so a broken CI
+// setup cannot quietly stop proving the Linux path.
 func TestRealLinuxBwrapContainment(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skipf("Linux bwrap real-process test skipped on %s", runtime.GOOS)
 	}
+	unavailable := t.Skipf
+	if os.Getenv("PIG_CODEX_REQUIRE_OS_SANDBOX") == "1" {
+		unavailable = t.Fatalf
+	}
 	bwrapPath, err := exec.LookPath("bwrap")
 	if err != nil {
-		t.Skipf("bwrap not found on PATH: %v", err)
+		unavailable("bwrap not found on PATH: %v", err)
 	}
 	// Verify user namespaces work in this environment before asserting containment.
 	if out, err := exec.Command(bwrapPath, "--unshare-user", "--ro-bind", "/", "/", "/bin/true").CombinedOutput(); err != nil {
-		t.Skipf("bwrap cannot create user namespace in this environment: %v (%s)", err, strings.TrimSpace(string(out)))
+		unavailable("bwrap cannot create user namespace in this environment: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 
 	ws := t.TempDir()
