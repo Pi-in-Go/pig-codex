@@ -347,6 +347,40 @@ func TestApprovalsChoicesSessionAndPrefixRulePersistence(t *testing.T) {
 	if blocked, _ := tcr["block"].(bool); !blocked {
 		t.Fatalf("expected decline option to block command, got %+v", ev5)
 	}
+
+	// 5. Patch approval with numbered "Yes, and don't ask again for these files" caches for session.
+	h.mu.Lock()
+	h.selectQueue = []any{"2. " + ApprovalOptYesDontAskSessionFiles}
+	h.mu.Unlock()
+	ev6 := h.sendRequest("ev-tc-6", map[string]any{
+		"method":     "event",
+		"event":      "tool_call",
+		"handler_id": h.handlers["tool_call"],
+		"args": map[string]any{
+			"toolName": "apply_patch",
+			"input":    map[string]any{"input": "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch"},
+		},
+	})
+	if tcr6, _ := ev6["_pigToolCallResult"].(map[string]any); tcr6 != nil {
+		if blocked, _ := tcr6["block"].(bool); blocked {
+			t.Fatalf("expected patch session approval to allow apply_patch, got %+v", ev6)
+		}
+	}
+	// Subsequent apply_patch succeeds without prompting (empty selectQueue).
+	ev7 := h.sendRequest("ev-tc-7", map[string]any{
+		"method":     "event",
+		"event":      "tool_call",
+		"handler_id": h.handlers["tool_call"],
+		"args": map[string]any{
+			"toolName": "apply_patch",
+			"input":    map[string]any{"input": "*** Begin Patch\n*** Add File: b.txt\n+hi\n*** End Patch"},
+		},
+	})
+	if tcr7, _ := ev7["_pigToolCallResult"].(map[string]any); tcr7 != nil {
+		if blocked, _ := tcr7["block"].(bool); blocked {
+			t.Fatalf("expected cached patch approval to allow apply_patch, got %+v", ev7)
+		}
+	}
 }
 
 func TestSlashCommandsUpstreamOrderAndParityCommands(t *testing.T) {

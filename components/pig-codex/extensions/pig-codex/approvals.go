@@ -332,28 +332,39 @@ func (s *codexRuntime) promptExecApproval(
 		return true, fmt.Sprintf("approval required for exec_command (%s), but no interactive UI is available", reason)
 	}
 
-	options := []string{ApprovalOptYesProceed}
-	prefixLabel := ""
+	type choiceEntry struct {
+		label string
+		kind  string // "accept", "prefix", "session", "decline", "cancel"
+	}
+	var entries []choiceEntry
+	entries = append(entries, choiceEntry{label: ApprovalOptYesProceed, kind: "accept"})
 	if len(prefixRule) > 0 {
-		prefixLabel = ApprovalPrefixOptionLabel(prefixRule)
+		prefixLabel := ApprovalPrefixOptionLabel(prefixRule)
 		if !strings.ContainsAny(prefixLabel, "\r\n") {
-			options = append(options, prefixLabel)
-		} else {
-			prefixLabel = ""
+			entries = append(entries, choiceEntry{label: prefixLabel, kind: "prefix"})
 		}
 	}
 	sessionLabel := ApprovalOptYesDontAskSessionCmd
 	if hasAdditionalPermissions {
 		sessionLabel = ApprovalOptYesAllowPermissionsSession
 	}
-	options = append(options, sessionLabel, ApprovalOptNoContinueWithoutRunning, ApprovalOptNoTellCodexDifferently)
+	entries = append(entries,
+		choiceEntry{label: sessionLabel, kind: "session"},
+		choiceEntry{label: ApprovalOptNoContinueWithoutRunning, kind: "decline"},
+		choiceEntry{label: ApprovalOptNoTellCodexDifferently, kind: "cancel"},
+	)
 
-	title := fmt.Sprintf("Approve command: %s", truncateForTitle(cmd, 80))
-	if strings.TrimSpace(reason) != "" {
-		title = fmt.Sprintf("%s — %s", strings.TrimSpace(reason), truncateForTitle(cmd, 80))
+	options := make([]string, len(entries))
+	kindByLabel := make(map[string]string, len(entries)*2)
+	for i, e := range entries {
+		numbered := fmt.Sprintf("%d. %s", i+1, e.label)
+		options[i] = numbered
+		kindByLabel[numbered] = e.kind
+		kindByLabel[e.label] = e.kind
 	}
 
-	choice, ok, err := ctx.Select(title, options)
+	title := BuildExecApprovalTitle(cmd, reason)
+	choice, ok, err := ctx.SelectWithOptions(title, options, sdk.DialogOptions{BlockedKind: "permission"})
 	if err != nil {
 		return true, fmt.Sprintf("approval dialog failed: %v", err)
 	}
@@ -361,29 +372,71 @@ func (s *codexRuntime) promptExecApproval(
 		return true, fmt.Sprintf("user cancelled exec_command (%s)", reason)
 	}
 	selected := fmt.Sprint(choice)
-	switch selected {
-	case ApprovalOptYesProceed:
+	switch kindByLabel[selected] {
+	case "accept":
 		return false, ""
-	case prefixLabel:
-		if prefixLabel != "" && s.approvals != nil {
+	case "prefix":
+		if s.approvals != nil {
 			_ = s.approvals.approvePrefixRule(prefixRule)
 		}
 		return false, ""
-	case sessionLabel:
+	case "session":
 		if s.approvals != nil {
 			s.approvals.approveCommandForSession(cmd)
 		}
 		return false, ""
-	case ApprovalOptNoContinueWithoutRunning:
+	case "decline":
 		return true, fmt.Sprintf("user declined exec_command (%s)", reason)
-	case ApprovalOptNoTellCodexDifferently:
+	case "cancel":
 		return true, fmt.Sprintf("user cancelled exec_command (%s)", reason)
 	default:
 		return true, fmt.Sprintf("user denied exec_command (%s)", reason)
 	}
 }
 
-// promptPatchApproval presents upstream's 3-choice patch approval dialog.
+// BuildExecApprovalTitle formats the upstream Codex exec approval prompt header
+// ("Would you like to run the following command?" + optional Reason + "$ <cmd>").
+func BuildExecApprovalTitle(cmd, reason string) string {
+	var parts []string
+	parts = append(parts, "Would you like to run the following command?")
+	if r := strings.TrimSpace(reason); r != "" {
+		parts = append(parts, "Reason: "+r)
+	}
+	if c := strings.TrimSpace(cmd); c != "" {
+		parts = append(parts, "$ "+truncateForTitle(c, 120))
+	}
+	return strings.Join(parts, "\n")
+}
+
+// BuildPatchApprovalTitle formats the upstream Codex patch approval prompt header
+// ("Would you like to make the following edits?" + optional Reason + diff/file preview).
+func BuildPatchApprovalTitle(detail, reason string) string {
+	var parts []string
+	parts = append(parts, "Would you like to make the following edits?")
+	if r := strings.TrimSpace(reason); r != "" {
+		parts = append(parts, "Reason: "+r)
+	}
+	if d := strings.TrimSpace(detail); d != "" {
+		parts = append(parts, truncateMultilinePreview(d, 8, 120))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func truncateMultilinePreview(s string, maxLines, maxLineChars int) string {
+	rawLines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	if len(rawLines) > maxLines {
+		extra := len(rawLines) - maxLines
+		rawLines = append(rawLines[:maxLines], fmt.Sprintf("… (+%d more lines)", extra))
+	}
+	for i, line := range rawLines {
+		if len(line) > maxLineChars {
+			rawLines[i] = line[:maxLineChars-3] + "..."
+		}
+	}
+	return strings.Join(rawLines, "\n")
+}
+
+// promptPatchApproval presents upstream's 3-choice numbered patch approval dialog.
 func (s *codexRuntime) promptPatchApproval(ctx sdk.Context, detail, reason string) (bool, string) {
 	if s.approvals != nil && s.approvals.isPatchApprovedForSession() {
 		return false, ""
@@ -392,26 +445,35 @@ func (s *codexRuntime) promptPatchApproval(ctx sdk.Context, detail, reason strin
 		return true, fmt.Sprintf("approval required for apply_patch (%s), but no interactive UI is available", reason)
 	}
 
-	options := []string{
-		ApprovalOptYesProceed,
-		ApprovalOptYesDontAskSessionFiles,
-		ApprovalOptNoTellCodexDifferently,
+	rawOpts := []struct {
+		label string
+		kind  string
+	}{
+		{ApprovalOptYesProceed, "accept"},
+		{ApprovalOptYesDontAskSessionFiles, "session"},
+		{ApprovalOptNoTellCodexDifferently, "cancel"},
 	}
-	title := "Approve file changes"
-	if strings.TrimSpace(detail) != "" {
-		title = fmt.Sprintf("Approve file changes: %s", truncateForTitle(detail, 80))
+	options := make([]string, len(rawOpts))
+	kindByLabel := make(map[string]string, len(rawOpts)*2)
+	for i, o := range rawOpts {
+		numbered := fmt.Sprintf("%d. %s", i+1, o.label)
+		options[i] = numbered
+		kindByLabel[numbered] = o.kind
+		kindByLabel[o.label] = o.kind
 	}
-	choice, ok, err := ctx.Select(title, options)
+
+	title := BuildPatchApprovalTitle(detail, reason)
+	choice, ok, err := ctx.SelectWithOptions(title, options, sdk.DialogOptions{BlockedKind: "permission"})
 	if err != nil {
 		return true, fmt.Sprintf("approval dialog failed: %v", err)
 	}
 	if !ok {
 		return true, fmt.Sprintf("user cancelled apply_patch (%s)", reason)
 	}
-	switch fmt.Sprint(choice) {
-	case ApprovalOptYesProceed:
+	switch kindByLabel[fmt.Sprint(choice)] {
+	case "accept":
 		return false, ""
-	case ApprovalOptYesDontAskSessionFiles:
+	case "session":
 		if s.approvals != nil {
 			s.approvals.approvePatchForSession()
 		}
@@ -420,7 +482,6 @@ func (s *codexRuntime) promptPatchApproval(ctx sdk.Context, detail, reason strin
 		return true, fmt.Sprintf("user cancelled apply_patch (%s)", reason)
 	}
 }
-
 func truncateForTitle(s string, max int) string {
 	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
 	if len(s) <= max {

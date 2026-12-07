@@ -1274,13 +1274,29 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 		remaining--
 	}
 
-	// Compact dockBelow (e.g. slash completion popup) if room permits.
-	// Upstream renders the slash command popup immediately above the composer with "› /cmd  desc"
-	// using dynamic column width (max visible command length + 2 spaces).
-	isSlashPopup := editor != nil && strings.HasPrefix(editor.Text, "/") && len(dockBelow) > 0
+	// Upstream renders slash (/) and file-mention (@) autocomplete popups immediately above the composer.
 	var suffix []string
-	if isSlashPopup {
+	if editor != nil && editor.Autocomplete != nil && len(editor.Autocomplete.Items) > 0 &&
+		(editor.Autocomplete.IsSlash || editor.Autocomplete.IsMention) {
+		popupLines := s.renderStructuredAutocompleteLocked(editor.Autocomplete, cols, remaining)
+		for _, line := range popupLines {
+			if remaining <= 0 {
+				break
+			}
+			prefix = append(prefix, line)
+			remaining--
+		}
+	} else if editor != nil && strings.HasPrefix(editor.Text, "/") && len(dockBelow) > 0 {
 		parsed := formatSlashPopupRows(dockBelow, cols)
+		for _, line := range parsed {
+			if remaining <= 0 {
+				break
+			}
+			prefix = append(prefix, line)
+			remaining--
+		}
+	} else if editor != nil && strings.Contains(editor.Text, "@") && len(dockBelow) > 0 {
+		parsed := formatMentionPopupRows(dockBelow, cols)
 		for _, line := range parsed {
 			if remaining <= 0 {
 				break
@@ -1390,6 +1406,97 @@ func formatSlashPopupRows(lines []string, cols int) []string {
 	return out
 }
 
+// renderStructuredAutocompleteLocked renders PiG's structured fe.Autocomplete popup
+// (slash commands or @-file search) in upstream Codex's compact format above the composer.
+func (s *codexSession) renderStructuredAutocompleteLocked(ac *fe.Autocomplete, cols, maxRows int) []string {
+	if ac == nil || len(ac.Items) == 0 || maxRows <= 0 {
+		return nil
+	}
+	pal := s.paletteLocked()
+	limit := ac.MaxVisible
+	if limit <= 0 || limit > 8 {
+		limit = 8
+	}
+	if limit > maxRows {
+		limit = maxRows
+	}
+	start := ac.FirstVisible
+	if start < 0 {
+		start = 0
+	}
+	if ac.Selected < start {
+		start = ac.Selected
+	}
+	if ac.Selected >= start+limit {
+		start = ac.Selected - limit + 1
+	}
+	end := min(len(ac.Items), start+limit)
+
+	maxLabelW := 0
+	labels := make([]string, end-start)
+	for i := start; i < end; i++ {
+		it := ac.Items[i]
+		lbl := it.Label
+		if lbl == "" {
+			lbl = it.Value
+		}
+		if ac.IsSlash && !strings.HasPrefix(lbl, "/") {
+			lbl = "/" + lbl
+		}
+		labels[i-start] = lbl
+		if w := tui.VisibleWidth(lbl); w > maxLabelW {
+			maxLabelW = w
+		}
+	}
+
+	out := make([]string, 0, end-start)
+	for i := start; i < end; i++ {
+		it := ac.Items[i]
+		lbl := labels[i-start]
+		selected := i == ac.Selected
+		lead := "  "
+		if selected {
+			lead = s.style(pal.fgAccent+ansiBold, "› ")
+		}
+		styledLbl := lbl
+		if selected {
+			styledLbl = s.style(pal.fgPrimary+ansiBold, lbl)
+		} else {
+			styledLbl = s.style(pal.fgSubtle, lbl)
+		}
+		if strings.TrimSpace(it.Description) == "" {
+			out = append(out, clampLineWidth(lead+styledLbl, cols))
+			continue
+		}
+		pad := strings.Repeat(" ", max(2, maxLabelW-tui.VisibleWidth(lbl)+2))
+		out = append(out, clampLineWidth(lead+styledLbl+pad+s.style(ansiDim+pal.fgMuted, it.Description), cols))
+	}
+	return out
+}
+
+// formatMentionPopupRows formats stock dock.below @-file mention lines to upstream's "› path" style.
+func formatMentionPopupRows(lines []string, cols int) []string {
+	var out []string
+	for _, raw := range lines {
+		plain := tui.StripTerminalSequences(raw)
+		trimmed := strings.TrimSpace(plain)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "(") && strings.HasSuffix(trimmed, ")") && strings.Contains(trimmed, "/") {
+			continue
+		}
+		if strings.HasPrefix(plain, "→ ") {
+			out = append(out, clampLineWidth("› "+strings.TrimSpace(strings.TrimPrefix(plain, "→ ")), cols))
+		} else if strings.HasPrefix(plain, "  ") {
+			out = append(out, clampLineWidth("  "+strings.TrimSpace(strings.TrimPrefix(plain, "  ")), cols))
+		} else {
+			out = append(out, clampLineWidth(raw, cols))
+		}
+	}
+	return out
+}
+
 func (s *codexSession) renderWorkingRowLocked(w fe.Working, cols int) string {
 	pal := s.paletteLocked()
 	frames := w.Frames
@@ -1456,10 +1563,12 @@ func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, c
 	_ = working
 	pal := s.paletteLocked()
 
+	isShellMode := strings.HasPrefix(ed.Text, "!")
 	promptGlyph := "› "
 	promptStyle := pal.fgPrimary + ansiBold
-	if strings.HasPrefix(ed.Text, "!") {
-		promptStyle = pal.fgError + ansiBold
+	if isShellMode {
+		promptGlyph = "! "
+		promptStyle = pal.fgWarning + ansiBold
 	}
 	promptW := tui.VisibleWidth(promptGlyph)
 	rightMargin := 1
@@ -1500,7 +1609,10 @@ func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, c
 				leadStyle = promptStyle
 			}
 			lineText := rawLines[i]
-			disp := lineText
+			if i == 0 && isShellMode {
+				lineText = strings.TrimPrefix(lineText, "!")
+			}
+			disp := formatPastePlaceholders(lineText, ed.Pastes)
 			if tui.VisibleWidth(disp) > textAvail {
 				disp = tui.TruncateToWidth(disp, textAvail, "…", false)
 			}
@@ -1524,6 +1636,31 @@ func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, c
 	band = append(band, body...)
 	band = append(band, padRow)
 	return band, cursorRow, cursorCol, showCursor
+}
+
+var pasteMarkerRe = regexp.MustCompile(`\[paste #(\d+)[^\]]*\]`)
+
+// formatPastePlaceholders normalizes PiG's "[paste #N ...]" markers into
+// upstream Codex's "[Pasted Content N chars]" placeholder using real Paste data.
+func formatPastePlaceholders(line string, pastes map[int]string) string {
+	if len(pastes) == 0 || !strings.Contains(line, "[paste #") {
+		return line
+	}
+	return pasteMarkerRe.ReplaceAllStringFunc(line, func(match string) string {
+		sub := pasteMarkerRe.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return match
+		}
+		id, err := strconv.Atoi(sub[1])
+		if err != nil {
+			return match
+		}
+		content, ok := pastes[id]
+		if !ok {
+			return match
+		}
+		return fmt.Sprintf("[Pasted Content %d chars]", len([]rune(content)))
+	})
 }
 
 func (s *codexSession) renderShadedEmptyRow(cols int, bg string) string {
@@ -1667,15 +1804,87 @@ func utf16Prefix(s string, units int) string {
 	return string(utf16.Decode(encoded[:units]))
 }
 
+func isCodexApprovalSelector(sel fe.Selector) bool {
+	t := strings.TrimSpace(sel.Title)
+	return strings.HasPrefix(t, "Would you like to run the following command?") ||
+		strings.HasPrefix(t, "Would you like to make the following edits?") ||
+		strings.HasPrefix(t, "Would you like to grant these permissions?") ||
+		strings.HasPrefix(t, "Do you want to approve network access")
+}
+
+func (s *codexSession) renderApprovalSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
+	pal := s.paletteLocked()
+	titleLines := strings.Split(strings.TrimSpace(sel.Title), "\n")
+	heading := titleLines[0]
+	extraHeader := titleLines[1:]
+
+	var out []string
+	out = append(out, clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, heading), cols))
+	out = append(out, "")
+
+	innerAvail := max(4, cols-4)
+	for _, raw := range extraHeader {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(trimmed, "Reason:"):
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "Reason:"))
+			out = append(out, clampLineWidth("  "+s.style(pal.fgSubtle, "Reason: ")+s.style(ansiItalic+pal.fgPrimary, rest), cols))
+		case strings.HasPrefix(trimmed, "Permission rule:"):
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "Permission rule:"))
+			out = append(out, clampLineWidth("  "+s.style(pal.fgSubtle, "Permission rule: ")+s.style(pal.fgAccent, rest), cols))
+		case strings.HasPrefix(trimmed, "$ "):
+			out = append(out, clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, trimmed), cols))
+		case strings.HasPrefix(trimmed, "+") || strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "@@"):
+			out = append(out, clampLineWidth("  "+s.styleDiffLine(raw, pal, innerAvail), cols))
+		default:
+			out = append(out, clampLineWidth("  "+s.style(pal.fgSubtle, raw), cols))
+		}
+	}
+	if sel.Description != "" {
+		for _, dl := range strings.Split(sel.Description, "\n") {
+			if strings.TrimSpace(dl) != "" {
+				out = append(out, clampLineWidth("  "+s.style(pal.fgSubtle, dl), cols))
+			}
+		}
+	}
+	out = append(out, "")
+
+	for _, it := range sel.Items {
+		marker := "  "
+		label := s.style(pal.fgSubtle, it.Label)
+		if it.ID == sel.Selected {
+			marker = s.style(pal.fgAccent+ansiBold, "› ")
+			label = s.style(pal.fgPrimary+ansiBold, it.Label)
+		}
+		out = append(out, clampLineWidth(marker+label, cols))
+	}
+	out = append(out, "")
+	hint := sel.Status
+	if strings.TrimSpace(hint) == "" {
+		hint = "Press enter to confirm or esc to cancel"
+	}
+	out = append(out, clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, hint), cols))
+
+	if len(out) > maxRows && maxRows > 0 {
+		out = out[:maxRows]
+	}
+	return out
+}
+
 func (s *codexSession) renderSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
 	if maxRows < 3 {
 		maxRows = 3
+	}
+	if isCodexApprovalSelector(sel) {
+		return s.renderApprovalSelectorLocked(sel, cols, maxRows)
 	}
 	title := strings.TrimSpace(sel.Title)
 	if title == "" {
 		title = "Select"
 	}
-
 	innerBudget := max(1, maxRows-2)
 	var header []string
 	var footer []string

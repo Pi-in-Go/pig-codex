@@ -1428,3 +1428,142 @@ func TestUpstreamPinnedSnapshotRenderParity(t *testing.T) {
 		}
 	}
 }
+
+// TestApprovalOverlayExecPatchAndComposerPopups verifies upstream unboxed
+// exec/patch approval overlays, structured @-mention autocomplete, shell mode
+// prompt (! cmd), and real Paste placeholder rendering.
+func TestApprovalOverlayExecPatchAndComposerPopups(t *testing.T) {
+	// 1. Exec approval overlay with command preview and numbered choices.
+	cs, _ := openTestSession(t, 120, 24, map[string]string{"HOME": "/home/tester"})
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionDock,
+				ID:     "selector.exec",
+				Index:  0,
+				Node: fe.Selector{
+					Title:    "Would you like to run the following command?\nReason: untrusted policy\n$ git pull origin main",
+					Selected: "1",
+					Items: []fe.SelectorItem{
+						{ID: "1", Label: "1. Yes, proceed"},
+						{ID: "2", Label: "2. Yes, and don't ask again for commands that start with `git pull`"},
+						{ID: "3", Label: "3. Yes, and don't ask again for this command in this session"},
+						{ID: "4", Label: "4. No, continue without running it"},
+						{ID: "5", Label: "5. No, and tell Codex what to do differently"},
+					},
+				},
+			},
+		},
+	})
+	cs.mu.Lock()
+	lines, _, _, _ := cs.renderFrameLocked(120, 24)
+	cs.mu.Unlock()
+	plain := tui.StripTerminalSequences(strings.Join(lines, "\n"))
+	for _, want := range []string{
+		"Would you like to run the following command?",
+		"Reason: untrusted policy",
+		"$ git pull origin main",
+		"› 1. Yes, proceed",
+		"2. Yes, and don't ask again for commands that start with `git pull`",
+		"Press enter to confirm or esc to cancel",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("exec approval overlay missing %q in:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "╭") || strings.Contains(plain, "╰") {
+		t.Errorf("approval overlay should render unboxed like upstream, got:\n%s", plain)
+	}
+
+	// 2. Patch approval overlay with diff preview.
+	cs2, _ := openTestSession(t, 120, 24, map[string]string{"HOME": "/home/tester"})
+	_ = cs2.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionDock,
+				ID:     "selector.patch",
+				Index:  0,
+				Node: fe.Selector{
+					Title:    "Would you like to make the following edits?\n*** Update File: main.go\n@@ -1 +1 @@\n-old\n+new",
+					Selected: "1",
+					Items: []fe.SelectorItem{
+						{ID: "1", Label: "1. Yes, proceed"},
+						{ID: "2", Label: "2. Yes, and don't ask again for these files"},
+						{ID: "3", Label: "3. No, and tell Codex what to do differently"},
+					},
+				},
+			},
+		},
+	})
+	cs2.mu.Lock()
+	pLines, _, _, _ := cs2.renderFrameLocked(120, 24)
+	cs2.mu.Unlock()
+	pPlain := tui.StripTerminalSequences(strings.Join(pLines, "\n"))
+	for _, want := range []string{
+		"Would you like to make the following edits?",
+		"*** Update File: main.go",
+		"-old",
+		"+new",
+		"› 1. Yes, proceed",
+		"2. Yes, and don't ask again for these files",
+	} {
+		if !strings.Contains(pPlain, want) {
+			t.Errorf("patch approval overlay missing %q in:\n%s", want, pPlain)
+		}
+	}
+
+	// 3. Structured @-mention popup, ! shell prompt, and Paste placeholder rendering.
+	cs3, _ := openTestSession(t, 100, 24, map[string]string{"HOME": "/home/tester"})
+	_ = cs3.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionDock,
+				ID:     "editor",
+				Index:  0,
+				Node: fe.Editor{
+					Text:     "@README [paste #1 +12 lines]",
+					Cursor:   7,
+					Sendable: true,
+					Pastes:   map[int]string{1: "hello pasted text"},
+					Autocomplete: &fe.Autocomplete{
+						Kind:      fe.AutocompleteMention,
+						IsMention: true,
+						Selected:  0,
+						Total:     2,
+						Items: []fe.AutocompleteItem{
+							{Value: "README.md", Label: "README.md"},
+							{Value: "NOTICE", Label: "NOTICE"},
+						},
+					},
+				},
+			},
+		},
+	})
+	cs3.mu.Lock()
+	cLines, _, _, _ := cs3.renderFrameLocked(100, 24)
+	cs3.mu.Unlock()
+	cPlain := tui.StripTerminalSequences(strings.Join(cLines, "\n"))
+	for _, want := range []string{"› README.md", "  NOTICE", "[Pasted Content 17 chars]"} {
+		if !strings.Contains(cPlain, want) {
+			t.Errorf("composer popup/paste missing %q in:\n%s", want, cPlain)
+		}
+	}
+
+	// 4. Shell mode (!echo hi -> "! echo hi").
+	cs4, _ := openTestSession(t, 100, 24, map[string]string{"HOME": "/home/tester"})
+	_ = cs4.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "!echo hi", Cursor: 8, Sendable: true}},
+		},
+	})
+	cs4.mu.Lock()
+	sLines, _, _, _ := cs4.renderFrameLocked(100, 24)
+	cs4.mu.Unlock()
+	sPlain := tui.StripTerminalSequences(strings.Join(sLines, "\n"))
+	if !strings.Contains(sPlain, "! echo hi") {
+		t.Errorf("expected shell mode '! echo hi', got:\n%s", sPlain)
+	}
+}
