@@ -72,23 +72,25 @@ Commit & Pull Request Guidelines
 // CodexState is the agreed JSON snapshot published via
 // ctx.SetStatus("codex", "codex-state:"+json) to the pig-codex frontend.
 type CodexState struct {
-	Model          string           `json:"model"`
-	Effort         string           `json:"effort"`
-	ApprovalPolicy string           `json:"approvalPolicy"`
-	SandboxMode    string           `json:"sandboxMode"`
-	PlanMode       bool             `json:"planMode"`
-	Plan           []PlanStep       `json:"plan"`
-	Profile        string           `json:"profile"`
-	Cwd            string           `json:"cwd"`
-	GitBranch      string           `json:"gitBranch"`
-	GitDirty       bool             `json:"gitDirty"`
-	Statusline     []string         `json:"statusline"`
-	Version        string           `json:"version"`
-	CodexHome      string           `json:"codexHome"`
-	Permissions    string           `json:"permissions"`
-	Warnings       []string         `json:"warnings,omitempty"`
-	ActiveProcs    []ProcSummary    `json:"activeProcs,omitempty"`
-	Sessions       []SessionSummary `json:"sessions,omitempty"`
+	Model            string           `json:"model"`
+	Effort           string           `json:"effort"`
+	ApprovalPolicy   string           `json:"approvalPolicy"`
+	SandboxMode      string           `json:"sandboxMode"`
+	PlanMode         bool             `json:"planMode"`
+	Plan             []PlanStep       `json:"plan"`
+	Profile          string           `json:"profile"`
+	Cwd              string           `json:"cwd"`
+	GitBranch        string           `json:"gitBranch"`
+	GitDirty         bool             `json:"gitDirty"`
+	Statusline       []string         `json:"statusline"`
+	Version          string           `json:"version"`
+	CodexHome        string           `json:"codexHome"`
+	Permissions      string           `json:"permissions"`
+	Warnings         []string         `json:"warnings,omitempty"`
+	ActiveProcs      []ProcSummary    `json:"activeProcs,omitempty"`
+	Sessions         []SessionSummary `json:"sessions,omitempty"`
+	SteeringMessages []string         `json:"steeringMessages,omitempty"`
+	FollowUpMessages []string         `json:"followUpMessages,omitempty"`
 }
 
 // ProcSummary is a lightweight summary of an active background exec_command session.
@@ -628,7 +630,14 @@ func (s *codexRuntime) publishState(ctx sdk.Context) {
 	if ctx.Mode() != "tui" {
 		return
 	}
-	raw, err := json.Marshal(s.snapshotState())
+	st := s.snapshotState()
+	if steering, err := ctx.GetSteeringMessages(); err == nil && len(steering) > 0 {
+		st.SteeringMessages = steering
+	}
+	if followUp, err := ctx.GetFollowUpMessages(); err == nil && len(followUp) > 0 {
+		st.FollowUpMessages = followUp
+	}
+	raw, err := json.Marshal(st)
 	if err != nil {
 		return
 	}

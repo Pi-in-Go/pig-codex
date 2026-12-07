@@ -53,23 +53,25 @@ type SessionSummary struct {
 // CodexState is the JSON snapshot published by the pig-codex extension
 // through Footer.ExtensionStatuses with the "codex-state:" prefix.
 type CodexState struct {
-	Model          string           `json:"model"`
-	Effort         string           `json:"effort"`
-	ApprovalPolicy string           `json:"approvalPolicy"`
-	SandboxMode    string           `json:"sandboxMode"`
-	PlanMode       bool             `json:"planMode"`
-	Plan           []PlanStep       `json:"plan"`
-	Profile        string           `json:"profile"`
-	Cwd            string           `json:"cwd"`
-	GitBranch      string           `json:"gitBranch"`
-	GitDirty       bool             `json:"gitDirty"`
-	Statusline     []string         `json:"statusline"`
-	Version        string           `json:"version"`
-	CodexHome      string           `json:"codexHome"`
-	Permissions    string           `json:"permissions"`
-	Warnings       []string         `json:"warnings,omitempty"`
-	ActiveProcs    []ProcSummary    `json:"activeProcs,omitempty"`
-	Sessions       []SessionSummary `json:"sessions,omitempty"`
+	Model            string           `json:"model"`
+	Effort           string           `json:"effort"`
+	ApprovalPolicy   string           `json:"approvalPolicy"`
+	SandboxMode      string           `json:"sandboxMode"`
+	PlanMode         bool             `json:"planMode"`
+	Plan             []PlanStep       `json:"plan"`
+	Profile          string           `json:"profile"`
+	Cwd              string           `json:"cwd"`
+	GitBranch        string           `json:"gitBranch"`
+	GitDirty         bool             `json:"gitDirty"`
+	Statusline       []string         `json:"statusline"`
+	Version          string           `json:"version"`
+	CodexHome        string           `json:"codexHome"`
+	Permissions      string           `json:"permissions"`
+	Warnings         []string         `json:"warnings,omitempty"`
+	ActiveProcs      []ProcSummary    `json:"activeProcs,omitempty"`
+	Sessions         []SessionSummary `json:"sessions,omitempty"`
+	SteeringMessages []string         `json:"steeringMessages,omitempty"`
+	FollowUpMessages []string         `json:"followUpMessages,omitempty"`
 }
 
 // Frontend is the factory symbol discovered by PiG's fused Piglet builder.

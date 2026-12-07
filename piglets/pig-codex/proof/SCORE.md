@@ -5,7 +5,8 @@
 - **Pass 2 (24 scenarios, normalized to pinned `b5f14a17b3`)**: 0 / 24 identical (190 diff lines)
 - **Pass 3 (24 scenarios, normalized to pinned `b5f14a17b3`)**: 5 / 24 identical (171 diff lines)
 - **Pass 4 (38 scenarios, normalized to pinned `b5f14a17b3`)**: 11 / 38 identical (429 diff lines)
-- **Pass 5 (47 scenarios widened across 122x40, 80x24, 100x30; normalized to pinned `b5f14a17b3`)**: **15 / 47 identical** (total diff lines = 442)
+- **Pass 5 (47 scenarios, normalized to pinned `b5f14a17b3`)**: 15 / 47 identical (442 diff lines)
+- **Pass 6 (53 scenarios: +6 live stub-provider approval & full-turn scenarios at 122x40 & 80x24)**: **15 / 53 identical** (total diff lines = 526)
 
 Normalization rules (pinned source `b5f14a17b3` wins where `codex-cli 0.174.0` differs):
 - Brand (`OpenAI Codex`/`PiG-Codex` → `CODEX`), version `(vX.Y.Z)`, model slug, temp `/WORK` path, and Braille watermark art.
@@ -21,7 +22,7 @@ Normalization rules (pinned source `b5f14a17b3` wins where `codex-cli 0.174.0` d
 | `slash_popup_80x24` | `/` | 80x24 | 13 | no | agrees: `› /cmd  desc` popup above composer at 80x24 |
 | `slash_popup_100x30` | `/` | 100x30 | 5 | no | agrees: `› /cmd  desc` popup above composer at 100x30 |
 | `slash_popup_down` | `/` + 2×Down | 122x40 | 13 | no | agrees: popup selection moves down |
-| `slash_popup_esc` | `/` + Esc | 122x40 | 1 | no | agrees: Esc closes slash popup (upstream shows `tab to queue message`, no SDK queued-message field) |
+| `slash_popup_esc` | `/` + Esc | 122x40 | 1 | no | agrees: Esc closes slash popup (upstream shows `tab to queue message` hint) |
 | `key_shortcuts_qmark` | `?` | 122x40 | 23 | no | agrees: `?` opens shortcuts drawer |
 | `key_shortcuts_80x24` | `?` | 80x24 | 23 | no | agrees: `?` opens shortcuts drawer at 80x24 |
 | `key_shortcuts_esc` | `?` + Esc | 122x40 | 0 | yes | agrees: Esc closes shortcuts drawer |
@@ -61,3 +62,9 @@ Normalization rules (pinned source `b5f14a17b3` wins where `codex-cli 0.174.0` d
 | `cmd_compact_prefix` | `/compact` | 122x40 | 2 | no | agrees: `› /compact  summarize conversation...` popup |
 | `cmd_copy_prefix` | `/copy` | 122x40 | 2 | no | agrees: `› /copy  copy the last response...` popup |
 | `cmd_export_prefix` | `/export` | 122x40 | 2 | no | agrees: `› /export  export the conversation...` popup |
+| `exec_approval_open` | stub turn -> exec_command require_escalated | 122x40 | 9 | no | agrees: unboxed approval modal; differs on shortcut suffix `(y)`/`(p)`/`(esc)` & `Environment: local` |
+| `exec_approval_moved` | stub turn -> exec approval + Down | 122x40 | 9 | no | agrees: selection moves to choice 2; differs on shortcut suffix & `Environment: local` |
+| `exec_approval_answered` | stub turn -> exec approval + Enter | 122x40 | 6 | no | agrees: approves & completes turn; differs on `Worked for Ns` summary & `✔ You approved` cell |
+| `patch_approval_open` | stub turn -> apply_patch under read-only | 122x40 | 3 | no | read-only blocks apply_patch directly; differs on `Worked for <1s` vs tool card |
+| `full_turn_122x40` | stub turn (reasoning+exec+plan+patch+markdown) | 122x40 | 36 | no | agrees on `• ` answer & bullets; differs on collapsed `Worked for` vs expanded tool cards, code fence, table rules |
+| `full_turn_80x24` | stub turn (reasoning+exec+plan+patch+markdown) | 80x24 | 21 | no | agrees on `• ` answer & bullets; differs on code fence & table rules at 80x24 |

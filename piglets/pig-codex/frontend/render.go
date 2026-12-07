@@ -787,13 +787,13 @@ func (s *codexSession) renderAssistantMarkdownLocked(text string, streaming bool
 
 		if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
 			item := strings.TrimSpace(trimmed[2:])
-			bullet := s.style(pal.fgAccent, "• ")
-			wrapped := tui.WrapTextWithAnsi(item, max(4, cols-2))
+			bullet := s.style(pal.fgAccent, "  • ")
+			wrapped := tui.WrapTextWithAnsi(item, max(4, cols-4))
 			for idx, wl := range wrapped {
 				if idx == 0 {
 					out = append(out, bullet+wl)
 				} else {
-					out = append(out, "  "+wl)
+					out = append(out, "    "+wl)
 				}
 			}
 			continue
@@ -801,6 +801,20 @@ func (s *codexSession) renderAssistantMarkdownLocked(text string, streaming bool
 
 		if trimmed == "" {
 			out = append(out, "")
+			continue
+		}
+
+		// Upstream Codex prefixes the first assistant paragraph with "• ".
+		if len(out) == 0 && !strings.HasPrefix(trimmed, "|") && !strings.HasPrefix(trimmed, "#") {
+			bullet := s.style(pal.fgPrimary, "• ")
+			wrapped := tui.WrapTextWithAnsi(raw, max(4, cols-2))
+			for idx, wl := range wrapped {
+				if idx == 0 {
+					out = append(out, bullet+wl)
+				} else {
+					out = append(out, "  "+wl)
+				}
+			}
 			continue
 		}
 
@@ -1200,8 +1214,12 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 		editor = &fe.Editor{Placeholder: "Ask PiG-Codex to do anything", Sendable: true}
 	}
 
+	isApprovalModal := selector != nil && isCodexApprovalSelector(*selector)
 	composerHasText := editor != nil && editor.Text != ""
-	footerLines := s.renderCodexFooterLocked(cols, working, composerHasText)
+	var footerLines []string
+	if !isApprovalModal {
+		footerLines = s.renderCodexFooterLocked(cols, working, composerHasText)
+	}
 	if rows <= 5 && len(footerLines) > 1 {
 		// At ultra-compact heights (e.g. 18x5), keep 3 composer rows + 2 footer rows = 5 rows!
 		// That fits exactly in 5 rows; only trim if rows < 5.
@@ -1259,12 +1277,20 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 		}
 	}
 
-	// Working indicator row above composer/selector/settings when active.
-	if working != nil && remaining >= 1 {
+	// Queued steering and follow-up message preview above composer (upstream pending_input_preview.rs).
+	if (len(s.codexState.SteeringMessages) > 0 || len(s.codexState.FollowUpMessages) > 0) && remaining >= 2 {
+		qLines := s.renderQueuedMessagesLocked(cols, min(remaining, 8))
+		if len(qLines) > 0 && len(qLines) <= remaining {
+			prefix = append(prefix, qLines...)
+			remaining -= len(qLines)
+		}
+	}
+
+	// Working indicator row above composer/selector/settings when active (suppressed while approval modal owns dock).
+	if working != nil && !isApprovalModal && remaining >= 1 {
 		prefix = append(prefix, s.renderWorkingRowLocked(*working, cols))
 		remaining--
 	}
-
 	// Compact dockAbove lines if room permits.
 	for _, dl := range dockAbove {
 		if remaining <= 0 {
@@ -1524,6 +1550,41 @@ func (s *codexSession) renderWorkingRowLocked(w fe.Working, cols int) string {
 	meta := fmt.Sprintf(" (%ds • esc to interrupt)", elapsedSec)
 	row := "  " + s.style(pal.fgAccent+ansiBold, spin) + s.style(pal.fgAccent, msg) + s.style(ansiDim+pal.fgMuted, meta)
 	return tui.TruncateToWidth(row, cols, "…", false)
+}
+
+// renderQueuedMessagesLocked renders real steering and follow-up queued messages
+// from CodexState in upstream pending_input_preview.rs format.
+func (s *codexSession) renderQueuedMessagesLocked(cols, maxRows int) []string {
+	if maxRows < 2 || (len(s.codexState.SteeringMessages) == 0 && len(s.codexState.FollowUpMessages) == 0) {
+		return nil
+	}
+	pal := s.paletteLocked()
+	var out []string
+	if len(s.codexState.SteeringMessages) > 0 {
+		out = append(out, clampLineWidth(s.style(ansiDim+pal.fgMuted, "• ")+s.style(pal.fgPrimary, "Messages to be submitted after next tool call"), cols))
+		if len(out) < maxRows {
+			out = append(out, clampLineWidth(s.style(ansiDim+pal.fgMuted, "  (press ")+s.style(ansiBold+pal.fgMuted, "esc")+s.style(ansiDim+pal.fgMuted, " to interrupt and send immediately)"), cols))
+		}
+		for _, msg := range s.codexState.SteeringMessages {
+			if len(out) >= maxRows {
+				break
+			}
+			out = append(out, clampLineWidth(s.style(ansiDim+pal.fgMuted, "  ↳ "+oneLine(msg)), cols))
+		}
+	}
+	if len(s.codexState.FollowUpMessages) > 0 && len(out) < maxRows {
+		if len(out) > 0 && len(out)+2 <= maxRows {
+			out = append(out, "")
+		}
+		out = append(out, clampLineWidth(s.style(ansiDim+pal.fgMuted, "• ")+s.style(pal.fgPrimary, "Queued follow-up inputs"), cols))
+		for _, msg := range s.codexState.FollowUpMessages {
+			if len(out) >= maxRows {
+				break
+			}
+			out = append(out, clampLineWidth(s.style(ansiDim+pal.fgMuted, "  ↳ ")+s.style(ansiDim+ansiItalic+pal.fgMuted, oneLine(msg)), cols))
+		}
+	}
+	return out
 }
 
 func (s *codexSession) renderPlanCardLocked(cols, maxRows int) []string {

@@ -338,21 +338,22 @@ func (s *codexRuntime) promptExecApproval(
 	}
 	var entries []choiceEntry
 	entries = append(entries, choiceEntry{label: ApprovalOptYesProceed, kind: "accept"})
+	hasPrefix := false
 	if len(prefixRule) > 0 {
 		prefixLabel := ApprovalPrefixOptionLabel(prefixRule)
 		if !strings.ContainsAny(prefixLabel, "\r\n") {
 			entries = append(entries, choiceEntry{label: prefixLabel, kind: "prefix"})
+			hasPrefix = true
 		}
 	}
-	sessionLabel := ApprovalOptYesDontAskSessionCmd
-	if hasAdditionalPermissions {
-		sessionLabel = ApprovalOptYesAllowPermissionsSession
+	if !hasPrefix {
+		sessionLabel := ApprovalOptYesDontAskSessionCmd
+		if hasAdditionalPermissions {
+			sessionLabel = ApprovalOptYesAllowPermissionsSession
+		}
+		entries = append(entries, choiceEntry{label: sessionLabel, kind: "session"})
 	}
-	entries = append(entries,
-		choiceEntry{label: sessionLabel, kind: "session"},
-		choiceEntry{label: ApprovalOptNoContinueWithoutRunning, kind: "decline"},
-		choiceEntry{label: ApprovalOptNoTellCodexDifferently, kind: "cancel"},
-	)
+	entries = append(entries, choiceEntry{label: ApprovalOptNoTellCodexDifferently, kind: "cancel"})
 
 	options := make([]string, len(entries))
 	kindByLabel := make(map[string]string, len(entries)*2)
@@ -362,7 +363,7 @@ func (s *codexRuntime) promptExecApproval(
 		kindByLabel[numbered] = e.kind
 		kindByLabel[e.label] = e.kind
 	}
-
+	kindByLabel[ApprovalOptNoContinueWithoutRunning] = "decline"
 	title := BuildExecApprovalTitle(cmd, reason)
 	choice, ok, err := ctx.SelectWithOptions(title, options, sdk.DialogOptions{BlockedKind: "permission"})
 	if err != nil {

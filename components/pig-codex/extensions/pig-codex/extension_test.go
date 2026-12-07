@@ -637,6 +637,10 @@ func (h *testHost) handleHostCall(id, method string, args map[string]any) {
 				{"uri": uri, "mimeType": "text/plain", "text": "hello from mcp resource"},
 			},
 		}
+	case "getSteeringMessages":
+		result = map[string]any{"messages": []string{}}
+	case "getFollowUpMessages":
+		result = map[string]any{"messages": []string{}}
 	}
 	raw, _ := json.Marshal(result)
 	cr, _ := json.Marshal(map[string]any{"result": json.RawMessage(raw)})

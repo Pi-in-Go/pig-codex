@@ -1567,3 +1567,43 @@ func TestApprovalOverlayExecPatchAndComposerPopups(t *testing.T) {
 		t.Errorf("expected shell mode '! echo hi', got:\n%s", sPlain)
 	}
 }
+
+// TestQueuedMessagesPreviewFromCodexState verifies real SteeringMessages and
+// FollowUpMessages in CodexState render in upstream pending_input_preview.rs format.
+func TestQueuedMessagesPreviewFromCodexState(t *testing.T) {
+	cs, _ := openTestSession(t, 100, 28, map[string]string{"HOME": "/home/tester"})
+	state := CodexState{
+		Model:            "gpt-6.1-sol",
+		Effort:           "medium",
+		Cwd:              "/home/tester/work",
+		Version:          "0.1.0",
+		SteeringMessages: []string{"Please continue."},
+		FollowUpMessages: []string{"Queued follow-up question"},
+	}
+	rawJSON, err := json.Marshal(state)
+	if err != nil {
+		t.Fatalf("marshal CodexState: %v", err)
+	}
+	_ = cs.Apply(fe.Frame{
+		Ops: []fe.Op{
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Sendable: true}},
+			{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 1, Node: fe.Footer{
+				ExtensionStatuses: []string{"codex-state:" + string(rawJSON)},
+			}},
+		},
+	})
+	cs.mu.Lock()
+	lines, _, _, _ := cs.renderFrameLocked(100, 28)
+	cs.mu.Unlock()
+	plain := tui.StripTerminalSequences(strings.Join(lines, "\n"))
+	for _, want := range []string{
+		"Messages to be submitted after next tool call",
+		"Please continue.",
+		"Queued follow-up inputs",
+		"Queued follow-up question",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("queued messages preview missing %q in:\n%s", want, plain)
+		}
+	}
+}
