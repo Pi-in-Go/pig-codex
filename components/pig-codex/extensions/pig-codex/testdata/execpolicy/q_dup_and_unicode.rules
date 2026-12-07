@@ -1,0 +1,3 @@
+prefix_rule(pattern = ["日本語", "check"], decision = "allow")
+prefix_rule(pattern = ["日本語", "check"], decision = "allow")
+prefix_rule(pattern = ["日本語", "delete"], decision = "forbidden")

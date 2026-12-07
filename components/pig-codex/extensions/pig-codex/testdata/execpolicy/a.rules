@@ -1,0 +1,10 @@
+# comment line
+prefix_rule(
+    pattern = ["git", ["push", "fetch"], "origin"],
+    decision = "prompt",
+    justification = "network access to origin",
+    match = [["git", "push", "origin"], "git fetch origin main"],
+    not_match = [["git", "pull", "origin"]],
+)
+prefix_rule(pattern=["git", "push", "origin", "--force"], decision="forbidden", justification="no force pushes")
+prefix_rule(pattern=["git"], decision="allow")

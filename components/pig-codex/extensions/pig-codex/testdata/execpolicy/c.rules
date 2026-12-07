@@ -1,0 +1,7 @@
+def allow(*words):
+    prefix_rule(pattern = list(words), decision = "allow")
+
+allow("ls")
+allow("rg", "--files")
+RULES = [["cat"], ["head", "-n"]]
+[prefix_rule(pattern = r, decision = "prompt") for r in RULES]

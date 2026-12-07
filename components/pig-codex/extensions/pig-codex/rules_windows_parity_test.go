@@ -1,6 +1,7 @@
 package pigcodex
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -194,5 +195,76 @@ func TestWindowsDangerousCommands20Cases(t *testing.T) {
 				t.Fatalf("IsDangerousCommand(%q) = (%v, %q), want %v", tc.cmd, got, reason, tc.wantDangerous)
 			}
 		})
+	}
+}
+
+// TestExecPolicyStarlarkOracle82Cases replays all 82 cases pinned from
+// `codex execpolicy check` in testdata/execpolicy/oracle_cases.json (including
+// the 42 lead probe cases plus host_executable, network_rule, canonical_matching,
+// multi-file merges, duplicates, unicode, and invalid rules) and also verifies
+// that Starlark step-limit and forbidden `load()` fail closed without hanging.
+func TestExecPolicyStarlarkOracle82Cases(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "execpolicy", "oracle_cases.json"))
+	if err != nil {
+		t.Fatalf("read oracle_cases.json: %v", err)
+	}
+	var cases []struct {
+		Files []string `json:"files"`
+		Argv  []string `json:"argv"`
+		Codex string   `json:"codex"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatalf("unmarshal oracle_cases.json: %v", err)
+	}
+	if len(cases) < 80 {
+		t.Fatalf("expected >=80 oracle cases, got %d", len(cases))
+	}
+
+	for i, tc := range cases {
+		merged := &ExecPolicyRuleSet{}
+		hadErr := false
+		for _, fn := range tc.Files {
+			rs, perr := loadExecPolicyFile(filepath.Join("testdata", "execpolicy", fn))
+			if perr != nil {
+				hadErr = true
+			}
+			merged.Merge(rs)
+		}
+		gotDec, _ := merged.EvaluateArgv(tc.Argv)
+		if tc.Codex == "error" {
+			if !hadErr {
+				t.Errorf("case %d (%v %v): expected parse error, got none (decision=%s)", i, tc.Files, tc.Argv, gotDec)
+			}
+			if gotDec != ExecRulePrompt {
+				t.Errorf("case %d (%v %v): broken rules must fail closed to prompt, got %s", i, tc.Files, tc.Argv, gotDec)
+			}
+			continue
+		}
+		if hadErr {
+			t.Errorf("case %d (%v %v): unexpected parse error: %v", i, tc.Files, tc.Argv, merged.ParseErrors)
+			continue
+		}
+		if gotDec.String() != tc.Codex {
+			t.Errorf("case %d (%v %v): got %q, want codex oracle %q", i, tc.Files, tc.Argv, gotDec.String(), tc.Codex)
+		}
+	}
+
+	// Verify load() is forbidden and step limit terminates runaway scripts.
+	if rs, err := ParseExecPolicyRules(`load("foo.star", "x")`); err == nil || len(rs.ParseErrors) == 0 {
+		t.Fatalf("expected load() to be rejected")
+	}
+	runaway := `
+def spin():
+    x = 0
+    for i in range(10000):
+        for j in range(10000):
+            x += 1
+    return x
+spin()
+`
+	if rs, err := ParseExecPolicyRules(runaway); err == nil || len(rs.ParseErrors) == 0 {
+		t.Fatalf("expected runaway Starlark script to hit step limit")
+	} else if dec, _ := rs.Evaluate("ls"); dec != ExecRulePrompt {
+		t.Fatalf("expected step-limited rules file to fail closed to prompt, got %s", dec)
 	}
 }

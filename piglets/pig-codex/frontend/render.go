@@ -3270,7 +3270,24 @@ func (s *codexSession) renderStatuslineSegmentsLocked() []string {
 			}
 		}
 	}
+	// to the status line once a turn has started (codex-rs/tui/src/app/thread_title.rs:97,
+	// bottom_pane/status_line_setup.rs:232).
+	if title := s.firstUserMessageTitleLocked(); title != "" {
+		segments = append(segments, title)
+	}
 	return segments
+}
+
+func (s *codexSession) firstUserMessageTitleLocked() string {
+	for _, n := range s.nodes[fe.RegionMain] {
+		if mt, ok := n.Node.(fe.MarkdownText); ok && mt.Role == fe.RoleUser {
+			t := oneLine(mt.Text)
+			if t != "" {
+				return tui.TruncateToWidth(t, 48, "…", false)
+			}
+		}
+	}
+	return ""
 }
 
 func (s *codexSession) effectiveModelLocked() string {

@@ -1,0 +1,3 @@
+github.com/MichaelKinsy/PiG/extensions/sdk v0.9.0/go.mod h1:4j0XhCW0EPOBWvqYE7XKjTvIAahI7K1VyyW3KpjTKj8=
+go.starlark.net v0.0.0-20261204002516-d911e04ae551 h1:HJ4eJ/kjMacmLw8yAMHss+n7J1cgJgF/9C2s36RQiok=
+go.starlark.net v0.0.0-20261204002516-d911e04ae551/go.mod h1:Iue6g6iirlfLoVi/DYCi5/x0h/bAOuWF3dULTKpt2Vo=

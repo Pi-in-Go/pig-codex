@@ -525,6 +525,11 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		{"apps", "manage apps", "pig-codex does not provide /apps (Codex apps/connectors are not supported)."},
 		{"daemon", "Manage the local background server", "pig-codex does not provide /daemon (app-server background daemon is not supported)."},
 		{"mention", "mention a file", "pig-codex does not provide /mention (type @ in the composer to mention files)."},
+		{"archive", "archive this session", "pig-codex does not provide /archive (session archiving is not supported)."},
+		{"worktree", "start or continue a conversation in a new worktree", "pig-codex does not provide /worktree (git worktree sessions are not supported)."},
+		{"recap", "summarize the current conversation now", "pig-codex does not provide /recap (use /compact to summarize conversation history)."},
+		{"voice", "start or stop voice; use /voice settings to choose a voice", "pig-codex does not provide /voice (realtime voice audio is not supported)."},
+		{"side", "start a side conversation", "pig-codex does not provide /side (side conversations are not supported)."},
 	} {
 		u := unsupported
 		ext.Command(u.name, u.desc, func(ctx sdk.Context, _ string) error {

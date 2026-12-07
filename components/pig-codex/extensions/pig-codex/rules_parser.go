@@ -3,7 +3,11 @@ package pigcodex
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+
+	"go.starlark.net/starlark"
+	"go.starlark.net/syntax"
 )
 
 // ExecRuleDecision mirrors codex-rs/execpolicy-rules/src/decision.rs:9-29.
@@ -17,6 +21,19 @@ const (
 	ExecRulePrompt
 	ExecRuleForbidden
 )
+
+func (d ExecRuleDecision) String() string {
+	switch d {
+	case ExecRuleAllow:
+		return "allow"
+	case ExecRulePrompt:
+		return "prompt"
+	case ExecRuleForbidden:
+		return "forbidden"
+	default:
+		return "none"
+	}
+}
 
 // ExecPatternToken matches either a single literal or one of several alternatives
 // (codex-rs/execpolicy-rules/src/rule.rs:23-26).
@@ -60,80 +77,438 @@ func (r ExecPrefixRule) matches(argv []string) bool {
 	return true
 }
 
-// ExecPolicyRuleSet holds all rules parsed from .rules files.
-// If any file fails to parse (syntax error, invalid decision, failed match/not_match
-// validation, or unsupported construct), ParseErrors is non-empty and Evaluate
-// fails closed (returns ExecRulePrompt rather than silently allowing).
-type ExecPolicyRuleSet struct {
-	Rules       []ExecPrefixRule
-	ParseErrors []string
+// ExecNetworkRule represents one parsed `network_rule(...)` entry
+// (codex-rs/execpolicy/src/parser.rs:398-423).
+type ExecNetworkRule struct {
+	Host          string
+	Protocol      string
+	Decision      ExecRuleDecision
+	Justification string
 }
 
-// ParseExecPolicyRules parses a Codex Starlark `.rules` file supporting:
-//   - `prefix_rule(pattern=[...], decision="allow"|"prompt"|"forbidden",
-//     match=[...], not_match=[...], justification="...", canonical_matching=True|False)`
-//   - pattern token alternatives (`["git", ["pull", "fetch"]]`)
-//   - multiline statements, `#` comments, `network_rule(...)`, `host_executable(...)`
-//   - validation of `match` and `not_match` examples (parser.rs:135-154)
-//
-// Any unparseable statement or failed example validation returns an error rather
-// than silently skipping a rule that might have been `forbidden` or `prompt`.
+// ExecPolicyRuleSet holds all rules parsed from Starlark `.rules` files.
+// If any file fails to parse or validate, ParseErrors is non-empty and Evaluate
+// fails closed (returns ExecRulePrompt rather than silently allowing).
+type ExecPolicyRuleSet struct {
+	Rules           []ExecPrefixRule
+	NetworkRules    []ExecNetworkRule
+	HostExecutables map[string][]string // bare name -> allowed absolute paths
+	ParseErrors     []string
+}
+
+// starlarkMaxSteps bounds Starlark execution so a malicious or looping `.rules`
+// file cannot hang the agent.
+const starlarkMaxSteps = 100_000
+
+// ParseExecPolicyRules evaluates a Codex Starlark `.rules` program using
+// `go.starlark.net/starlark` with `prefix_rule`, `network_rule`, and
+// `host_executable` builtins matching codex-rs/execpolicy/src/parser.rs:55-461.
+// No `load`, file I/O, or network access is exposed; execution is bounded by
+// starlarkMaxSteps.
 func ParseExecPolicyRules(src string) (*ExecPolicyRuleSet, error) {
-	rs := &ExecPolicyRuleSet{}
-	stmts, err := splitStarlarkTopLevelStatements(src)
-	if err != nil {
+	return ParseExecPolicyRulesNamed("<rules>", src)
+}
+
+func ParseExecPolicyRulesNamed(filename, src string) (*ExecPolicyRuleSet, error) {
+	rs := &ExecPolicyRuleSet{
+		HostExecutables: map[string][]string{},
+	}
+	type pendingValidation struct {
+		rule       ExecPrefixRule
+		matches    [][]string
+		notMatches [][]string
+	}
+	var pending []pendingValidation
+
+	prefixRuleFn := starlark.NewBuiltin("prefix_rule", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var (
+			patternVal           starlark.Value
+			decisionVal          starlark.Value
+			matchVal             starlark.Value
+			notMatchVal          starlark.Value
+			justificationVal     starlark.Value
+			canonicalMatchingVal starlark.Value
+		)
+		if err := starlark.UnpackArgs("prefix_rule", args, kwargs,
+			"pattern", &patternVal,
+			"decision?", &decisionVal,
+			"match?", &matchVal,
+			"not_match?", &notMatchVal,
+			"justification?", &justificationVal,
+			"canonical_matching?", &canonicalMatchingVal,
+		); err != nil {
+			return nil, err
+		}
+
+		dec := ExecRuleAllow // parser.rs:345
+		if decisionVal != nil && decisionVal != starlark.None {
+			s, ok := starlark.AsString(decisionVal)
+			if !ok {
+				return nil, fmt.Errorf("decision must be a string (got %s)", decisionVal.Type())
+			}
+			switch s {
+			case "allow":
+				dec = ExecRuleAllow
+			case "prompt":
+				dec = ExecRulePrompt
+			case "forbidden":
+				dec = ExecRuleForbidden
+			default:
+				return nil, fmt.Errorf("invalid decision %q", s)
+			}
+		}
+
+		justification := ""
+		if justificationVal != nil && justificationVal != starlark.None {
+			s, ok := starlark.AsString(justificationVal)
+			if !ok {
+				return nil, fmt.Errorf("justification must be a string (got %s)", justificationVal.Type())
+			}
+			if strings.TrimSpace(s) == "" {
+				return nil, fmt.Errorf("justification cannot be empty")
+			}
+			justification = s
+		}
+
+		canonical := false
+		if canonicalMatchingVal != nil && canonicalMatchingVal != starlark.None {
+			b, ok := canonicalMatchingVal.(starlark.Bool)
+			if !ok {
+				return nil, fmt.Errorf("canonical_matching must be a bool (got %s)", canonicalMatchingVal.Type())
+			}
+			canonical = bool(b)
+		}
+
+		patTokens, err := unpackStarlarkPattern(patternVal)
+		if err != nil {
+			return nil, err
+		}
+
+		var matches, notMatches [][]string
+		if matchVal != nil && matchVal != starlark.None {
+			matches, err = unpackStarlarkExamples(matchVal)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if notMatchVal != nil && notMatchVal != starlark.None {
+			notMatches, err = unpackStarlarkExamples(notMatchVal)
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		rule := ExecPrefixRule{
+			Pattern:           patTokens,
+			Decision:          dec,
+			Justification:     justification,
+			CanonicalMatching: canonical,
+			MatchExamples:     matches,
+			NotMatchExamples:  notMatches,
+		}
+		rs.Rules = append(rs.Rules, rule)
+		if len(matches) > 0 || len(notMatches) > 0 {
+			pending = append(pending, pendingValidation{
+				rule:       rule,
+				matches:    matches,
+				notMatches: notMatches,
+			})
+		}
+		return starlark.None, nil
+	})
+
+	networkRuleFn := starlark.NewBuiltin("network_rule", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var (
+			hostVal          starlark.Value
+			protocolVal      starlark.Value
+			decisionVal      starlark.Value
+			justificationVal starlark.Value
+		)
+		if err := starlark.UnpackArgs("network_rule", args, kwargs,
+			"host", &hostVal,
+			"protocol", &protocolVal,
+			"decision", &decisionVal,
+			"justification?", &justificationVal,
+		); err != nil {
+			return nil, err
+		}
+		host, ok := starlark.AsString(hostVal)
+		if !ok || strings.TrimSpace(host) == "" {
+			return nil, fmt.Errorf("network_rule host must be a non-empty string")
+		}
+		proto, ok := starlark.AsString(protocolVal)
+		if !ok {
+			return nil, fmt.Errorf("network_rule protocol must be a string")
+		}
+		switch proto {
+		case "http", "https", "https_connect", "http-connect", "socks5_tcp", "socks5_udp":
+		default:
+			return nil, fmt.Errorf("invalid network_rule protocol %q", proto)
+		}
+		decStr, ok := starlark.AsString(decisionVal)
+		if !ok {
+			return nil, fmt.Errorf("network_rule decision must be a string")
+		}
+		var dec ExecRuleDecision
+		switch decStr {
+		case "allow":
+			dec = ExecRuleAllow
+		case "prompt":
+			dec = ExecRulePrompt
+		case "deny", "forbidden":
+			dec = ExecRuleForbidden
+		default:
+			return nil, fmt.Errorf("invalid network_rule decision %q", decStr)
+		}
+		justification := ""
+		if justificationVal != nil && justificationVal != starlark.None {
+			s, ok := starlark.AsString(justificationVal)
+			if !ok || strings.TrimSpace(s) == "" {
+				return nil, fmt.Errorf("justification cannot be empty")
+			}
+			justification = s
+		}
+		rs.NetworkRules = append(rs.NetworkRules, ExecNetworkRule{
+			Host:          strings.ToLower(strings.TrimSpace(host)),
+			Protocol:      proto,
+			Decision:      dec,
+			Justification: justification,
+		})
+		return starlark.None, nil
+	})
+
+	hostExecutableFn := starlark.NewBuiltin("host_executable", func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		var (
+			nameVal  starlark.Value
+			pathsVal starlark.Value
+		)
+		if err := starlark.UnpackArgs("host_executable", args, kwargs,
+			"name", &nameVal,
+			"paths", &pathsVal,
+		); err != nil {
+			return nil, err
+		}
+		name, ok := starlark.AsString(nameVal)
+		if !ok || name == "" {
+			return nil, fmt.Errorf("host_executable name cannot be empty")
+		}
+		if strings.ContainsAny(name, `/\`) || filepath.Base(name) != name || name == "." || name == ".." {
+			return nil, fmt.Errorf("host_executable name must be a bare executable name (got %s)", name)
+		}
+		list, ok := pathsVal.(*starlark.List)
+		if !ok {
+			return nil, fmt.Errorf("host_executable paths must be a list (got %s)", pathsVal.Type())
+		}
+		var parsed []string
+		seen := map[string]bool{}
+		for i := range list.Len() {
+			elem := list.Index(i)
+			raw, ok := starlark.AsString(elem)
+			if !ok {
+				return nil, fmt.Errorf("host_executable paths must be strings (got %s)", elem.Type())
+			}
+			if !filepath.IsAbs(raw) && !strings.HasPrefix(raw, "/") {
+				return nil, fmt.Errorf("host_executable paths must be absolute (got %s)", raw)
+			}
+			if filepath.Base(raw) != name {
+				return nil, fmt.Errorf("host_executable path `%s` must have basename `%s`", raw, name)
+			}
+			if !seen[raw] {
+				seen[raw] = true
+				parsed = append(parsed, raw)
+			}
+		}
+		rs.HostExecutables[name] = parsed
+		return starlark.None, nil
+	})
+
+	predeclared := starlark.StringDict{
+		"prefix_rule":     prefixRuleFn,
+		"network_rule":    networkRuleFn,
+		"host_executable": hostExecutableFn,
+	}
+	opts := &syntax.FileOptions{
+		Set:             true,
+		While:           false,
+		TopLevelControl: true,
+		GlobalReassign:  true,
+		Recursion:       false,
+	}
+	thread := &starlark.Thread{
+		Name: filename,
+		Load: func(_ *starlark.Thread, module string) (starlark.StringDict, error) {
+			return nil, fmt.Errorf("load(%q) is not allowed in execpolicy rules", module)
+		},
+	}
+	thread.SetMaxExecutionSteps(starlarkMaxSteps)
+
+	if _, err := starlark.ExecFileOptions(opts, thread, filename, src, predeclared); err != nil {
 		rs.ParseErrors = append(rs.ParseErrors, err.Error())
 		return rs, err
 	}
-	for _, stmt := range stmts {
-		stmt = strings.TrimSpace(stmt)
-		if stmt == "" {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(stmt, "prefix_rule("):
-			rule, err := parsePrefixRuleCall(stmt)
-			if err != nil {
+
+	// Validate pending match / not_match examples after module evaluation
+	// (codex-rs/execpolicy/src/parser.rs:77-79, 135-154).
+	for _, pv := range pending {
+		for _, ex := range pv.notMatches {
+			if ruleMatchesWithHostExecs(pv.rule, ex, rs.HostExecutables) {
+				err := fmt.Errorf("not_match example %q unexpectedly matched rule", strings.Join(ex, " "))
 				rs.ParseErrors = append(rs.ParseErrors, err.Error())
 				return rs, err
 			}
-			// Validate match / not_match examples against this rule (parser.rs:147-150).
-			for _, ex := range rule.NotMatchExamples {
-				if rule.matches(ex) {
-					ve := fmt.Errorf("not_match example %q unexpectedly matched rule", strings.Join(ex, " "))
-					rs.ParseErrors = append(rs.ParseErrors, ve.Error())
-					return rs, ve
-				}
+		}
+		for _, ex := range pv.matches {
+			if !ruleMatchesWithHostExecs(pv.rule, ex, rs.HostExecutables) {
+				err := fmt.Errorf("match example %q did not match rule", strings.Join(ex, " "))
+				rs.ParseErrors = append(rs.ParseErrors, err.Error())
+				return rs, err
 			}
-			for _, ex := range rule.MatchExamples {
-				if !rule.matches(ex) {
-					ve := fmt.Errorf("match example %q did not match rule", strings.Join(ex, " "))
-					rs.ParseErrors = append(rs.ParseErrors, ve.Error())
-					return rs, ve
-				}
-			}
-			rs.Rules = append(rs.Rules, rule)
-		case strings.HasPrefix(stmt, "network_rule("), strings.HasPrefix(stmt, "host_executable("):
-			// Recognized non-prefix builtins: verify balanced parens, no prefix effect.
-			if !strings.HasSuffix(stmt, ")") {
-				pe := fmt.Errorf("unterminated rule call: %s", stmt)
-				rs.ParseErrors = append(rs.ParseErrors, pe.Error())
-				return rs, pe
-			}
-		default:
-			pe := fmt.Errorf("unsupported or invalid execpolicy rule statement: %q", stmt)
-			rs.ParseErrors = append(rs.ParseErrors, pe.Error())
-			return rs, pe
 		}
 	}
 	return rs, nil
 }
 
+func ruleMatchesWithHostExecs(r ExecPrefixRule, argv []string, hostExecs map[string][]string) bool {
+	if r.matches(argv) {
+		return true
+	}
+	if len(argv) == 0 {
+		return false
+	}
+	prog := argv[0]
+	if !filepath.IsAbs(prog) && !strings.HasPrefix(prog, "/") {
+		return false
+	}
+	base := filepath.Base(prog)
+	// Per codex-rs/execpolicy-rules/src/policy.rs:476-493: if host_executable(name=base, paths=...)
+	// is declared, only those exact paths match basename rules; if not declared, any absolute path
+	// with that basename falls back to basename rules (unless an exact path rule already matched).
+	if paths, restricted := hostExecs[base]; restricted {
+		allowed := false
+		for _, p := range paths {
+			if p == prog {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return false
+		}
+	}
+	alt := make([]string, len(argv))
+	alt[0] = base
+	copy(alt[1:], argv[1:])
+	return r.matches(alt)
+}
+
+func unpackStarlarkPattern(val starlark.Value) ([]ExecPatternToken, error) {
+	list, ok := val.(*starlark.List)
+	if !ok {
+		return nil, fmt.Errorf("pattern must be a list (got %s)", val.Type())
+	}
+	if list.Len() == 0 {
+		return nil, fmt.Errorf("pattern cannot be empty")
+	}
+	out := make([]ExecPatternToken, 0, list.Len())
+	for i := range list.Len() {
+		elem := list.Index(i)
+		if s, ok := starlark.AsString(elem); ok {
+			out = append(out, ExecPatternToken{Alts: []string{s}})
+			continue
+		}
+		sub, ok := elem.(*starlark.List)
+		if !ok {
+			return nil, fmt.Errorf("pattern element must be a string or list of strings (got %s)", elem.Type())
+		}
+		if sub.Len() == 0 {
+			return nil, fmt.Errorf("pattern alternatives cannot be empty")
+		}
+		alts := make([]string, 0, sub.Len())
+		for j := range sub.Len() {
+			s, ok := starlark.AsString(sub.Index(j))
+			if !ok {
+				return nil, fmt.Errorf("pattern alternative must be a string (got %s)", sub.Index(j).Type())
+			}
+			alts = append(alts, s)
+		}
+		out = append(out, ExecPatternToken{Alts: alts})
+	}
+	return out, nil
+}
+
+func unpackStarlarkExamples(val starlark.Value) ([][]string, error) {
+	list, ok := val.(*starlark.List)
+	if !ok {
+		return nil, fmt.Errorf("examples must be a list (got %s)", val.Type())
+	}
+	out := make([][]string, 0, list.Len())
+	for i := range list.Len() {
+		elem := list.Index(i)
+		if s, ok := starlark.AsString(elem); ok {
+			segs := splitShellSegmentsForPrefixCheck(s)
+			if len(segs) != 1 || len(segs[0]) == 0 {
+				return nil, fmt.Errorf("invalid example string %q", s)
+			}
+			out = append(out, segs[0])
+			continue
+		}
+		sub, ok := elem.(*starlark.List)
+		if !ok {
+			return nil, fmt.Errorf("example must be a string or list of strings (got %s)", elem.Type())
+		}
+		if sub.Len() == 0 {
+			return nil, fmt.Errorf("example cannot be an empty list")
+		}
+		toks := make([]string, 0, sub.Len())
+		for j := range sub.Len() {
+			s, ok := starlark.AsString(sub.Index(j))
+			if !ok {
+				return nil, fmt.Errorf("example tokens must be strings (got %s)", sub.Index(j).Type())
+			}
+			toks = append(toks, s)
+		}
+		out = append(out, toks)
+	}
+	return out, nil
+}
+
+// EvaluateArgv evaluates a single tokenized command argv against the rule set
+// (matching codex-rs/execpolicy-rules/src/policy.rs:329-474).
+func (rs *ExecPolicyRuleSet) EvaluateArgv(argv []string) (ExecRuleDecision, string) {
+	if rs == nil {
+		return ExecRuleNone, ""
+	}
+	if len(rs.ParseErrors) > 0 {
+		return ExecRulePrompt, "execpolicy rules file failed to parse (fail-closed): " + rs.ParseErrors[0]
+	}
+	if len(rs.Rules) == 0 || len(argv) == 0 {
+		return ExecRuleNone, ""
+	}
+	// First check exact program rules; fall back to host_executable basename
+	// resolution only if no exact rule matched (policy.rs:403-412).
+	best := ExecRuleNone
+	bestJust := ""
+	for _, r := range rs.Rules {
+		if r.matches(argv) && r.Decision > best {
+			best = r.Decision
+			bestJust = r.Justification
+		}
+	}
+	if best != ExecRuleNone {
+		return best, bestJust
+	}
+	for _, r := range rs.Rules {
+		if ruleMatchesWithHostExecs(r, argv, rs.HostExecutables) && r.Decision > best {
+			best = r.Decision
+			bestJust = r.Justification
+		}
+	}
+	return best, bestJust
+}
+
 // Evaluate checks all parsed plain command segments of cmd against the rule set,
 // returning the strictest matching decision (Forbidden > Prompt > Allow > None)
 // per codex-rs/execpolicy-rules/src/policy.rs:357-380,585-589.
-// When ParseErrors is non-empty, fail closed to ExecRulePrompt so a broken
-// forbidden/prompt rule file can never weaken security.
 func (rs *ExecPolicyRuleSet) Evaluate(cmd string) (ExecRuleDecision, string) {
 	if rs == nil {
 		return ExecRuleNone, ""
@@ -149,34 +524,23 @@ func (rs *ExecPolicyRuleSet) Evaluate(cmd string) (ExecRuleDecision, string) {
 		return ExecRuleNone, ""
 	}
 	overall := ExecRuleNone
-	var overallJust string
+	overallJust := ""
 	allMatchedAllow := true
 	for _, seg := range segments {
-		segDecision := ExecRuleNone
-		var segJust string
-		for _, r := range rs.Rules {
-			if r.matches(seg) {
-				if r.Decision > segDecision {
-					segDecision = r.Decision
-					segJust = r.Justification
-				}
-			}
-		}
-		if segDecision == ExecRuleNone {
+		segDec, segJust := rs.EvaluateArgv(seg)
+		if segDec == ExecRuleNone {
 			allMatchedAllow = false
 			continue
 		}
-		if segDecision > overall {
-			overall = segDecision
+		if segDec > overall {
+			overall = segDec
 			overallJust = segJust
 		}
-		if segDecision != ExecRuleAllow {
+		if segDec != ExecRuleAllow {
 			allMatchedAllow = false
 		}
 	}
 	if overall == ExecRuleAllow && !allMatchedAllow {
-		// In multi-segment commands, an allow rule on one segment does NOT allow
-		// an unmatched second segment (codex-rs/core/src/exec_policy.rs:495-509).
 		return ExecRuleNone, ""
 	}
 	return overall, overallJust
@@ -187,6 +551,15 @@ func (rs *ExecPolicyRuleSet) Merge(other *ExecPolicyRuleSet) {
 		return
 	}
 	rs.Rules = append(rs.Rules, other.Rules...)
+	rs.NetworkRules = append(rs.NetworkRules, other.NetworkRules...)
+	if len(other.HostExecutables) > 0 {
+		if rs.HostExecutables == nil {
+			rs.HostExecutables = map[string][]string{}
+		}
+		for k, v := range other.HostExecutables {
+			rs.HostExecutables[k] = append([]string(nil), v...)
+		}
+	}
 	rs.ParseErrors = append(rs.ParseErrors, other.ParseErrors...)
 }
 
@@ -198,372 +571,5 @@ func loadExecPolicyFile(path string) (*ExecPolicyRuleSet, error) {
 		}
 		return &ExecPolicyRuleSet{ParseErrors: []string{err.Error()}}, err
 	}
-	return ParseExecPolicyRules(string(raw))
-}
-
-func splitStarlarkTopLevelStatements(src string) ([]string, error) {
-	var stmts []string
-	var cur strings.Builder
-	depth := 0
-	inStr := byte(0)
-	escaped := false
-	inComment := false
-
-	for i := 0; i < len(src); i++ {
-		ch := src[i]
-		if inComment {
-			if ch == '\n' {
-				inComment = false
-				if depth == 0 && strings.TrimSpace(cur.String()) != "" {
-					stmts = append(stmts, strings.TrimSpace(cur.String()))
-					cur.Reset()
-				}
-			}
-			continue
-		}
-		if inStr != 0 {
-			cur.WriteByte(ch)
-			if escaped {
-				escaped = false
-				continue
-			}
-			if ch == '\\' {
-				escaped = true
-				continue
-			}
-			if ch == inStr {
-				inStr = 0
-			}
-			continue
-		}
-		switch ch {
-		case '#':
-			inComment = true
-		case '"', '\'':
-			inStr = ch
-			cur.WriteByte(ch)
-		case '(', '[', '{':
-			depth++
-			cur.WriteByte(ch)
-		case ')', ']', '}':
-			depth--
-			if depth < 0 {
-				return nil, fmt.Errorf("unexpected closing delimiter %q", ch)
-			}
-			cur.WriteByte(ch)
-			if depth == 0 {
-				stmts = append(stmts, strings.TrimSpace(cur.String()))
-				cur.Reset()
-			}
-		case '\n', ';':
-			if depth == 0 {
-				if s := strings.TrimSpace(cur.String()); s != "" {
-					stmts = append(stmts, s)
-					cur.Reset()
-				}
-			} else {
-				cur.WriteByte(' ')
-			}
-		default:
-			cur.WriteByte(ch)
-		}
-	}
-	if inStr != 0 {
-		return nil, fmt.Errorf("unterminated string literal")
-	}
-	if depth != 0 {
-		return nil, fmt.Errorf("unterminated delimiter (depth %d)", depth)
-	}
-	if s := strings.TrimSpace(cur.String()); s != "" {
-		stmts = append(stmts, s)
-	}
-	return stmts, nil
-}
-
-func parsePrefixRuleCall(stmt string) (ExecPrefixRule, error) {
-	if !strings.HasPrefix(stmt, "prefix_rule(") || !strings.HasSuffix(stmt, ")") {
-		return ExecPrefixRule{}, fmt.Errorf("malformed prefix_rule call: %s", stmt)
-	}
-	inner := strings.TrimSpace(stmt[len("prefix_rule(") : len(stmt)-1])
-	args, err := splitStarlarkArgs(inner)
-	if err != nil {
-		return ExecPrefixRule{}, err
-	}
-	rule := ExecPrefixRule{Decision: ExecRuleAllow} // default decision is allow (parser.rs:345)
-	hasPattern := false
-	for _, arg := range args {
-		eq := findTopLevelEq(arg)
-		if eq < 0 {
-			return ExecPrefixRule{}, fmt.Errorf("expected keyword argument in prefix_rule, got %q", arg)
-		}
-		key := strings.TrimSpace(arg[:eq])
-		val := strings.TrimSpace(arg[eq+1:])
-		switch key {
-		case "pattern":
-			toks, err := parseStarlarkPattern(val)
-			if err != nil {
-				return ExecPrefixRule{}, err
-			}
-			rule.Pattern = toks
-			hasPattern = true
-		case "decision":
-			s, err := parseStarlarkString(val)
-			if err != nil {
-				return ExecPrefixRule{}, fmt.Errorf("invalid decision: %w", err)
-			}
-			switch s {
-			case "allow":
-				rule.Decision = ExecRuleAllow
-			case "prompt":
-				rule.Decision = ExecRulePrompt
-			case "forbidden":
-				rule.Decision = ExecRuleForbidden
-			default:
-				return ExecPrefixRule{}, fmt.Errorf("invalid decision %q", s)
-			}
-		case "justification":
-			s, err := parseStarlarkString(val)
-			if err != nil {
-				return ExecPrefixRule{}, fmt.Errorf("invalid justification: %w", err)
-			}
-			if strings.TrimSpace(s) == "" {
-				return ExecPrefixRule{}, fmt.Errorf("justification cannot be empty")
-			}
-			rule.Justification = s
-		case "canonical_matching":
-			switch val {
-			case "True", "true":
-				rule.CanonicalMatching = true
-			case "False", "false":
-				rule.CanonicalMatching = false
-			default:
-				return ExecPrefixRule{}, fmt.Errorf("invalid canonical_matching %q", val)
-			}
-		case "match":
-			exs, err := parseStarlarkExamples(val)
-			if err != nil {
-				return ExecPrefixRule{}, fmt.Errorf("invalid match examples: %w", err)
-			}
-			rule.MatchExamples = exs
-		case "not_match":
-			exs, err := parseStarlarkExamples(val)
-			if err != nil {
-				return ExecPrefixRule{}, fmt.Errorf("invalid not_match examples: %w", err)
-			}
-			rule.NotMatchExamples = exs
-		default:
-			return ExecPrefixRule{}, fmt.Errorf("unknown prefix_rule parameter %q", key)
-		}
-	}
-	if !hasPattern || len(rule.Pattern) == 0 {
-		return ExecPrefixRule{}, fmt.Errorf("prefix_rule requires non-empty pattern")
-	}
-	return rule, nil
-}
-
-func splitStarlarkArgs(s string) ([]string, error) {
-	var parts []string
-	var cur strings.Builder
-	depth := 0
-	inStr := byte(0)
-	escaped := false
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if inStr != 0 {
-			cur.WriteByte(ch)
-			if escaped {
-				escaped = false
-				continue
-			}
-			if ch == '\\' {
-				escaped = true
-				continue
-			}
-			if ch == inStr {
-				inStr = 0
-			}
-			continue
-		}
-		switch ch {
-		case '"', '\'':
-			inStr = ch
-			cur.WriteByte(ch)
-		case '(', '[', '{':
-			depth++
-			cur.WriteByte(ch)
-		case ')', ']', '}':
-			depth--
-			if depth < 0 {
-				return nil, fmt.Errorf("unbalanced closing %q", ch)
-			}
-			cur.WriteByte(ch)
-		case ',':
-			if depth == 0 {
-				if t := strings.TrimSpace(cur.String()); t != "" {
-					parts = append(parts, t)
-				}
-				cur.Reset()
-			} else {
-				cur.WriteByte(ch)
-			}
-		default:
-			cur.WriteByte(ch)
-		}
-	}
-	if inStr != 0 || depth != 0 {
-		return nil, fmt.Errorf("unterminated expression in args")
-	}
-	if t := strings.TrimSpace(cur.String()); t != "" {
-		parts = append(parts, t)
-	}
-	return parts, nil
-}
-
-func findTopLevelEq(s string) int {
-	inStr := byte(0)
-	escaped := false
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if inStr != 0 {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if ch == '\\' {
-				escaped = true
-				continue
-			}
-			if ch == inStr {
-				inStr = 0
-			}
-			continue
-		}
-		if ch == '"' || ch == '\'' {
-			inStr = ch
-		} else if ch == '=' {
-			return i
-		}
-	}
-	return -1
-}
-
-func parseStarlarkString(val string) (string, error) {
-	val = strings.TrimSpace(val)
-	if len(val) < 2 {
-		return "", fmt.Errorf("expected string literal, got %q", val)
-	}
-	q := val[0]
-	if (q != '"' && q != '\'') || val[len(val)-1] != q {
-		return "", fmt.Errorf("expected quoted string, got %q", val)
-	}
-	inner := val[1 : len(val)-1]
-	var b strings.Builder
-	for i := 0; i < len(inner); i++ {
-		if inner[i] == '\\' && i+1 < len(inner) {
-			i++
-			switch inner[i] {
-			case 'n':
-				b.WriteByte('\n')
-			case 't':
-				b.WriteByte('\t')
-			case 'r':
-				b.WriteByte('\r')
-			case '\\', '"', '\'':
-				b.WriteByte(inner[i])
-			default:
-				b.WriteByte('\\')
-				b.WriteByte(inner[i])
-			}
-		} else {
-			b.WriteByte(inner[i])
-		}
-	}
-	return b.String(), nil
-}
-
-func parseStarlarkPattern(val string) ([]ExecPatternToken, error) {
-	val = strings.TrimSpace(val)
-	if !strings.HasPrefix(val, "[") || !strings.HasSuffix(val, "]") {
-		return nil, fmt.Errorf("pattern must be a list, got %q", val)
-	}
-	items, err := splitStarlarkArgs(strings.TrimSpace(val[1 : len(val)-1]))
-	if err != nil {
-		return nil, err
-	}
-	if len(items) == 0 {
-		return nil, fmt.Errorf("pattern cannot be empty")
-	}
-	var out []ExecPatternToken
-	for _, it := range items {
-		it = strings.TrimSpace(it)
-		if strings.HasPrefix(it, "[") && strings.HasSuffix(it, "]") {
-			subItems, err := splitStarlarkArgs(strings.TrimSpace(it[1 : len(it)-1]))
-			if err != nil {
-				return nil, err
-			}
-			if len(subItems) == 0 {
-				return nil, fmt.Errorf("pattern alternatives cannot be empty")
-			}
-			var alts []string
-			for _, si := range subItems {
-				s, err := parseStarlarkString(si)
-				if err != nil {
-					return nil, fmt.Errorf("pattern alternative must be a string: %w", err)
-				}
-				alts = append(alts, s)
-			}
-			out = append(out, ExecPatternToken{Alts: alts})
-		} else {
-			s, err := parseStarlarkString(it)
-			if err != nil {
-				return nil, fmt.Errorf("pattern element must be a string or list of strings: %w", err)
-			}
-			out = append(out, ExecPatternToken{Alts: []string{s}})
-		}
-	}
-	return out, nil
-}
-
-func parseStarlarkExamples(val string) ([][]string, error) {
-	val = strings.TrimSpace(val)
-	if !strings.HasPrefix(val, "[") || !strings.HasSuffix(val, "]") {
-		return nil, fmt.Errorf("examples must be a list, got %q", val)
-	}
-	items, err := splitStarlarkArgs(strings.TrimSpace(val[1 : len(val)-1]))
-	if err != nil {
-		return nil, err
-	}
-	var out [][]string
-	for _, it := range items {
-		it = strings.TrimSpace(it)
-		if strings.HasPrefix(it, "[") && strings.HasSuffix(it, "]") {
-			subItems, err := splitStarlarkArgs(strings.TrimSpace(it[1 : len(it)-1]))
-			if err != nil {
-				return nil, err
-			}
-			if len(subItems) == 0 {
-				return nil, fmt.Errorf("example list cannot be empty")
-			}
-			var toks []string
-			for _, si := range subItems {
-				s, err := parseStarlarkString(si)
-				if err != nil {
-					return nil, err
-				}
-				toks = append(toks, s)
-			}
-			out = append(out, toks)
-		} else {
-			s, err := parseStarlarkString(it)
-			if err != nil {
-				return nil, err
-			}
-			segs := splitShellSegmentsForPrefixCheck(s)
-			if len(segs) != 1 || len(segs[0]) == 0 {
-				return nil, fmt.Errorf("invalid example string %q", s)
-			}
-			out = append(out, segs[0])
-		}
-	}
-	return out, nil
+	return ParseExecPolicyRulesNamed(path, string(raw))
 }

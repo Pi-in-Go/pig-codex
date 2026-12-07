@@ -1,0 +1,3 @@
+host_executable(name = "git", paths = ["/usr/bin/git", "/opt/homebrew/bin/git"])
+prefix_rule(pattern = ["git", "status"], decision = "allow")
+prefix_rule(pattern = ["git", "push"], decision = "forbidden")

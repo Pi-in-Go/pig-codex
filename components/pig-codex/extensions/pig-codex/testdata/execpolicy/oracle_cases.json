@@ -1,0 +1,876 @@
+[
+ {
+  "files": [
+   "a.rules"
+  ],
+  "argv": [
+   "git",
+   "status"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "a.rules"
+  ],
+  "argv": [
+   "git",
+   "push",
+   "origin"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "a.rules"
+  ],
+  "argv": [
+   "git",
+   "fetch",
+   "origin",
+   "main"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "a.rules"
+  ],
+  "argv": [
+   "git",
+   "push",
+   "origin",
+   "--force"
+  ],
+  "codex": "forbidden"
+ },
+ {
+  "files": [
+   "a.rules"
+  ],
+  "argv": [
+   "git",
+   "push",
+   "upstream"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "a.rules"
+  ],
+  "argv": [
+   "git"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "a.rules"
+  ],
+  "argv": [
+   "gitk"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "a.rules"
+  ],
+  "argv": [
+   "/usr/bin/git",
+   "push",
+   "origin"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "a.rules"
+  ],
+  "argv": [
+   "git",
+   "pull",
+   "origin"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "b.rules"
+  ],
+  "argv": [
+   "npm",
+   "run",
+   "test"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "b.rules"
+  ],
+  "argv": [
+   "npm",
+   "exec",
+   "lint",
+   "--fix"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "b.rules"
+  ],
+  "argv": [
+   "npm",
+   "run",
+   "build"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "b.rules"
+  ],
+  "argv": [
+   "npm",
+   "install"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "b.rules"
+  ],
+  "argv": [
+   "cargo",
+   "test",
+   "--all"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "b.rules"
+  ],
+  "argv": [
+   "cargo",
+   "publish"
+  ],
+  "codex": "forbidden"
+ },
+ {
+  "files": [
+   "b.rules"
+  ],
+  "argv": [
+   "cargo",
+   "build"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "b.rules"
+  ],
+  "argv": [
+   "cargo"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "c.rules"
+  ],
+  "argv": [
+   "ls",
+   "-la"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "c.rules"
+  ],
+  "argv": [
+   "rg",
+   "--files",
+   "src"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "c.rules"
+  ],
+  "argv": [
+   "rg",
+   "foo"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "c.rules"
+  ],
+  "argv": [
+   "cat",
+   "x"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "c.rules"
+  ],
+  "argv": [
+   "head",
+   "-n",
+   "3",
+   "x"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "c.rules"
+  ],
+  "argv": [
+   "head",
+   "x"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "c.rules"
+  ],
+  "argv": [
+   "tail",
+   "x"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "d.rules"
+  ],
+  "argv": [
+   "rm",
+   "-rf",
+   "x"
+  ],
+  "codex": "forbidden"
+ },
+ {
+  "files": [
+   "d.rules"
+  ],
+  "argv": [
+   "rm",
+   "x"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "d.rules"
+  ],
+  "argv": [
+   "rm",
+   "-r",
+   "-f",
+   "x"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "d.rules"
+  ],
+  "argv": [
+   "/bin/rm",
+   "-rf",
+   "x"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "d.rules"
+  ],
+  "argv": [
+   "rm"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "e.rules"
+  ],
+  "argv": [
+   "python3",
+   "-m",
+   "pytest",
+   "-q"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "e.rules"
+  ],
+  "argv": [
+   "python3",
+   "-m",
+   "unittest"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "e.rules"
+  ],
+  "argv": [
+   "python3",
+   "-m",
+   "http.server"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "e.rules"
+  ],
+  "argv": [
+   "python3",
+   "-c",
+   "x"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "e.rules"
+  ],
+  "argv": [
+   "python",
+   "-m",
+   "pytest"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "f.rules"
+  ],
+  "argv": [
+   "docker",
+   "run",
+   "x"
+  ],
+  "codex": "error"
+ },
+ {
+  "files": [
+   "f.rules"
+  ],
+  "argv": [
+   "docker",
+   "build",
+   "."
+  ],
+  "codex": "error"
+ },
+ {
+  "files": [
+   "g.rules"
+  ],
+  "argv": [
+   "make"
+  ],
+  "codex": "error"
+ },
+ {
+  "files": [
+   "g.rules"
+  ],
+  "argv": [
+   "make",
+   "test"
+  ],
+  "codex": "error"
+ },
+ {
+  "files": [
+   "h.rules"
+  ],
+  "argv": [
+   "kubectl",
+   "get",
+   "pods"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "h.rules"
+  ],
+  "argv": [
+   "kubectl",
+   "delete",
+   "pod"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "h.rules"
+  ],
+  "argv": [
+   "helm",
+   "list"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "h.rules"
+  ],
+  "argv": [
+   "helm",
+   "install"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "i_host_exec.rules"
+  ],
+  "argv": [
+   "git",
+   "status"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "i_host_exec.rules"
+  ],
+  "argv": [
+   "/usr/bin/git",
+   "status"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "i_host_exec.rules"
+  ],
+  "argv": [
+   "/opt/homebrew/bin/git",
+   "status"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "i_host_exec.rules"
+  ],
+  "argv": [
+   "/usr/local/bin/git",
+   "status"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "i_host_exec.rules"
+  ],
+  "argv": [
+   "/usr/bin/git",
+   "push",
+   "origin"
+  ],
+  "codex": "forbidden"
+ },
+ {
+  "files": [
+   "i_host_exec.rules"
+  ],
+  "argv": [
+   "/usr/local/bin/git",
+   "push",
+   "origin"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "j_network.rules"
+  ],
+  "argv": [
+   "curl",
+   "https://api.example.com"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "j_network.rules"
+  ],
+  "argv": [
+   "curl",
+   "http://evil.example.com"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "j_network.rules"
+  ],
+  "argv": [
+   "wget",
+   "https://api.example.com"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "k_canonical.rules"
+  ],
+  "argv": [
+   "PowerShell",
+   "-Version"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "k_canonical.rules"
+  ],
+  "argv": [
+   "powershell",
+   "-version"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "k_canonical.rules"
+  ],
+  "argv": [
+   "POWERSHELL",
+   "-VERSION"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "k_canonical.rules"
+  ],
+  "argv": [
+   "Echo",
+   "Hello"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "k_canonical.rules"
+  ],
+  "argv": [
+   "echo",
+   "hello"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "k_canonical.rules"
+  ],
+  "argv": [
+   "café",
+   "run"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "k_canonical.rules"
+  ],
+  "argv": [
+   "CAFÉ",
+   "RUN"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "k_canonical.rules"
+  ],
+  "argv": [
+   "cafe",
+   "run"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "l_merge_base.rules",
+   "m_merge_overlay.rules"
+  ],
+  "argv": [
+   "kubectl",
+   "get",
+   "pods"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "l_merge_base.rules",
+   "m_merge_overlay.rules"
+  ],
+  "argv": [
+   "kubectl",
+   "delete",
+   "pod",
+   "x"
+  ],
+  "codex": "forbidden"
+ },
+ {
+  "files": [
+   "l_merge_base.rules",
+   "m_merge_overlay.rules"
+  ],
+  "argv": [
+   "kubectl",
+   "apply",
+   "-f",
+   "x.yaml"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "l_merge_base.rules",
+   "m_merge_overlay.rules"
+  ],
+  "argv": [
+   "kubectl",
+   "exec",
+   "x"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "l_merge_base.rules"
+  ],
+  "argv": [
+   "kubectl",
+   "delete",
+   "pod",
+   "x"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "l_merge_base.rules"
+  ],
+  "argv": [
+   "kubectl",
+   "apply",
+   "-f",
+   "x.yaml"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "m_merge_overlay.rules"
+  ],
+  "argv": [
+   "kubectl",
+   "delete",
+   "pod",
+   "x"
+  ],
+  "codex": "forbidden"
+ },
+ {
+  "files": [
+   "n_empty_pattern.rules"
+  ],
+  "argv": [
+   "ls"
+  ],
+  "codex": "error"
+ },
+ {
+  "files": [
+   "n_empty_pattern.rules"
+  ],
+  "argv": [
+   "rm",
+   "-rf",
+   "/"
+  ],
+  "codex": "error"
+ },
+ {
+  "files": [
+   "o_empty_alts.rules"
+  ],
+  "argv": [
+   "git",
+   "status"
+  ],
+  "codex": "error"
+ },
+ {
+  "files": [
+   "p_bad_host_exec.rules"
+  ],
+  "argv": [
+   "git",
+   "status"
+  ],
+  "codex": "error"
+ },
+ {
+  "files": [
+   "r_empty_justification.rules"
+  ],
+  "argv": [
+   "ls"
+  ],
+  "codex": "error"
+ },
+ {
+  "files": [
+   "a.rules",
+   "f.rules"
+  ],
+  "argv": [
+   "git",
+   "status"
+  ],
+  "codex": "error"
+ },
+ {
+  "files": [
+   "q_dup_and_unicode.rules"
+  ],
+  "argv": [
+   "日本語",
+   "check"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "q_dup_and_unicode.rules"
+  ],
+  "argv": [
+   "日本語",
+   "check",
+   "--verbose"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "q_dup_and_unicode.rules"
+  ],
+  "argv": [
+   "日本語",
+   "delete"
+  ],
+  "codex": "forbidden"
+ },
+ {
+  "files": [
+   "q_dup_and_unicode.rules"
+  ],
+  "argv": [
+   "日本語",
+   "other"
+  ],
+  "codex": "none"
+ },
+ {
+  "files": [
+   "a.rules",
+   "d.rules"
+  ],
+  "argv": [
+   "rm",
+   "-rf",
+   "/tmp/x"
+  ],
+  "codex": "forbidden"
+ },
+ {
+  "files": [
+   "a.rules",
+   "d.rules"
+  ],
+  "argv": [
+   "rm",
+   "foo"
+  ],
+  "codex": "prompt"
+ },
+ {
+  "files": [
+   "a.rules",
+   "d.rules"
+  ],
+  "argv": [
+   "/bin/rm",
+   "foo"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "a.rules",
+   "d.rules"
+  ],
+  "argv": [
+   "git",
+   "push",
+   "origin",
+   "--force"
+  ],
+  "codex": "forbidden"
+ },
+ {
+  "files": [
+   "b.rules",
+   "h.rules"
+  ],
+  "argv": [
+   "kubectl",
+   "get",
+   "nodes"
+  ],
+  "codex": "allow"
+ },
+ {
+  "files": [
+   "b.rules",
+   "h.rules"
+  ],
+  "argv": [
+   "cargo",
+   "publish"
+  ],
+  "codex": "forbidden"
+ }
+]

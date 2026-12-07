@@ -1,0 +1,1 @@
+prefix_rule(pattern = ["docker", "run"], decision = "allow", match = [["docker", "build"]])

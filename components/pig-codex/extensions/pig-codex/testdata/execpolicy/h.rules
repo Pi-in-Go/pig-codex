@@ -1,0 +1,5 @@
+prefix_rule(
+    pattern = ["kub" + "ectl", "get"],
+    decision = "allow",
+)
+prefix_rule(pattern = ["helm", "list",], decision = "allow",)

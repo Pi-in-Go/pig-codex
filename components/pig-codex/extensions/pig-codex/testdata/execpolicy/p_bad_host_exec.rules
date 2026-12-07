@@ -1,0 +1,2 @@
+host_executable(name = "git", paths = ["relative/git"])
+prefix_rule(pattern = ["git"], decision = "allow")
