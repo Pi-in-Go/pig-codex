@@ -184,9 +184,18 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 			if cfg.CodexHome != "" {
 				s.approvals.loadRulesFromFile(filepath.Join(cfg.CodexHome, "rules", "default.rules"))
 			}
+			// Only load project-local .codex/rules/*.rules when the project is trusted
+			// (codex-rs/core/src/exec_policy.rs:749-773).
+			if cfg.ProjectTrusted && cwd != "" {
+				if entries, err := filepath.Glob(filepath.Join(cwd, ".codex", "rules", "*.rules")); err == nil {
+					slices.Sort(entries)
+					for _, ep := range entries {
+						s.approvals.loadRulesFromFile(ep)
+					}
+				}
+			}
 			s.approvals.loadRulesFromFile(rulesPath)
 		}
-		s.refreshSessions(ctx)
 		s.publishState(ctx)
 		s.triggerGitProbe(ctx)
 		return nil, nil
@@ -465,6 +474,10 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		return s.cmdDebugConfig(ctx)
 	})
 
+	ext.Command("title", "configure which items appear in the terminal title", func(ctx sdk.Context, args string) error {
+		return s.cmdTitle(ctx, args)
+	})
+
 	ext.Command("statusline", "configure which items appear in the status line", func(ctx sdk.Context, args string) error {
 		return s.cmdStatusline(ctx, args)
 	})
@@ -513,7 +526,6 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		msg  string
 	}{
 		{"keymap", "remap TUI shortcuts", "pig-codex does not provide /keymap (configurable TUI keymaps are not supported)."},
-		{"title", "configure which items appear in the terminal title", "pig-codex does not provide /title (terminal title customization is not supported)."},
 		{"hooks", "view and manage lifecycle hooks", "pig-codex does not provide /hooks (lifecycle hooks are not supported)."},
 		{"experimental", "toggle experimental features", "pig-codex does not provide /experimental (experimental feature flags are not supported)."},
 		{"config", "configure Codex preferences", "pig-codex does not provide /config (use /debug-config, /permissions, /statusline, /theme, or /effort)."},
@@ -1389,11 +1401,20 @@ func (s *codexRuntime) cmdDiff(ctx sdk.Context, args string) error {
 	// Fixed read-only git probes for user-invoked /diff (not model-supplied).
 	checkCmd := exec.CommandContext(runCtx, "git", "--no-optional-locks", "rev-parse", "--is-inside-work-tree")
 	checkCmd.Dir = cwd
-	if out, err := checkCmd.Output(); err != nil || strings.TrimSpace(string(out)) != "true" {
-		return sendCommandOutput(ctx, "Not a git repository.")
+	if out, err := checkCmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "true" {
+		if !ctx.HasUI() {
+			return sendCommandOutput(ctx, "Not a git repository.")
+		}
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = "fatal: not a git repository (or any of the parent directories): .git"
+		}
+		bodyLines := []string{"Failed to compute diff: git rev-parse failed (exit 128)."}
+		bodyLines = append(bodyLines, strings.Split(msg, "\n")...)
+		_, _, _ = ctx.Select("Diff", bodyLines)
+		return nil
 	}
 
-	// Fixed read-only git status for untracked file listing in user-invoked /diff.
 	statusCmd := exec.CommandContext(runCtx, "git", "--no-optional-locks", "status", "--short")
 	statusCmd.Dir = cwd
 	statusOut, _ := statusCmd.Output()
@@ -1408,7 +1429,6 @@ func (s *codexRuntime) cmdDiff(ctx sdk.Context, args string) error {
 	if extra := strings.Fields(args); len(extra) > 0 {
 		gitArgs = append(gitArgs, extra...)
 	}
-	// Fixed read-only git diff for user-invoked /diff.
 	diffCmd := exec.CommandContext(runCtx, "git", gitArgs...)
 	diffCmd.Dir = cwd
 	buf := &cappedBuffer{limit: maxGitDiffBytes}
@@ -1418,6 +1438,10 @@ func (s *codexRuntime) cmdDiff(ctx sdk.Context, args string) error {
 
 	diffText := strings.TrimSpace(buf.buf.String())
 	if diffText == "" && len(untracked) == 0 {
+		if ctx.HasUI() {
+			_, _, _ = ctx.Select("Diff", []string{"No changes."})
+			return nil
+		}
 		return sendCommandOutput(ctx, "No changes.")
 	}
 
@@ -1438,7 +1462,12 @@ func (s *codexRuntime) cmdDiff(ctx sdk.Context, args string) error {
 			b.WriteString("\n[diff truncated at 64 KiB]")
 		}
 	}
-	return sendCommandOutput(ctx, strings.TrimRight(b.String(), "\n"))
+	outStr := strings.TrimRight(b.String(), "\n")
+	if ctx.HasUI() {
+		_, _, _ = ctx.Select("Diff", strings.Split(outStr, "\n"))
+		return nil
+	}
+	return sendCommandOutput(ctx, outStr)
 }
 
 func (s *codexRuntime) cmdPlan(ctx sdk.Context, args string) error {
@@ -1690,6 +1719,81 @@ func (s *codexRuntime) cmdStatusline(ctx sdk.Context, args string) error {
 	_ = s.persistPigConfig()
 	s.publishState(ctx)
 	return sendCommandOutput(ctx, "Statusline updated: "+strings.Join(fields, ", "))
+}
+
+func (s *codexRuntime) cmdTitle(ctx sdk.Context, args string) error {
+	// Port of codex-rs/tui/src/bottom_pane/title_setup.rs:29-140.
+	defaultTitle := []string{"activity", "thread-name", "project-name"}
+	s.mu.RLock()
+	cur := slices.Clone(s.cfg.TitleItems)
+	s.mu.RUnlock()
+	if len(cur) == 0 {
+		cur = defaultTitle
+	}
+	fields := strings.Fields(strings.ReplaceAll(args, ",", " "))
+	if len(fields) > 0 {
+		if len(fields) == 1 && strings.EqualFold(fields[0], "reset") {
+			fields = defaultTitle
+		}
+		s.mu.Lock()
+		s.cfg.TitleItems = fields
+		s.mu.Unlock()
+		_ = s.persistPigConfig()
+		return sendCommandOutput(ctx, "Terminal title updated: "+strings.Join(fields, ", "))
+	}
+	if !ctx.HasUI() {
+		return sendCommandOutput(ctx, "Current terminal title items: "+strings.Join(cur, ", "))
+	}
+	active := make(map[string]bool, len(cur))
+	for _, f := range cur {
+		active[f] = true
+	}
+	catalog := []struct{ id, desc string }{
+		{"activity", "Spinner while working, action-required message while blocked"},
+		{"thread-name", "Current thread name (omitted when unnamed)"},
+		{"project-name", "Project name (falls back to current directory name)"},
+		{"app-name", "Codex app name"},
+		{"current-dir", "Current working directory"},
+		{"run-state", "Compact session run-state text (Ready, Working, Thinking)"},
+		{"thread-title", "Current thread title, or thread identifier when unnamed"},
+		{"git-branch", "Current Git branch (omitted when unavailable)"},
+	}
+	opts := make([]string, 0, len(catalog))
+	for _, item := range catalog {
+		mark := "[ ]"
+		if active[item.id] {
+			mark = "[x]"
+		}
+		opts = append(opts, fmt.Sprintf("%s %-12s  %s", mark, item.id, item.desc))
+	}
+	choice, ok, err := ctx.Select("Configure Terminal Title\nSelect which items to display in the terminal title.", opts)
+	if err != nil || !ok {
+		return nil
+	}
+	picked := strings.TrimSpace(fmt.Sprint(choice))
+	for _, item := range catalog {
+		if strings.Contains(picked, " "+item.id+" ") || strings.HasSuffix(picked, " "+item.id) {
+			var next []string
+			if active[item.id] {
+				for _, f := range cur {
+					if f != item.id {
+						next = append(next, f)
+					}
+				}
+			} else {
+				next = append(slices.Clone(cur), item.id)
+			}
+			if len(next) == 0 {
+				next = defaultTitle
+			}
+			s.mu.Lock()
+			s.cfg.TitleItems = next
+			s.mu.Unlock()
+			_ = s.persistPigConfig()
+			return sendCommandOutput(ctx, "Terminal title updated: "+strings.Join(next, ", "))
+		}
+	}
+	return nil
 }
 
 func (s *codexRuntime) cmdDebugConfig(ctx sdk.Context) error {

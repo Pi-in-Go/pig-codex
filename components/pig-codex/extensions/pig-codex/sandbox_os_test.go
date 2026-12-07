@@ -1470,7 +1470,7 @@ func TestRealOSSandboxWritableRootsAndProtectedPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := DefaultConfig()
-		applyTOMLLayer(&cfg, "user", filepath.Join(codexDir, "config.toml"))
+		applyTOMLLayer(&cfg, "user", filepath.Join(codexDir, "config.toml"), false)
 		if !cfg.SandboxWorkspaceWrite.NetworkAccess ||
 			!cfg.SandboxWorkspaceWrite.ExcludeTmpdirEnvVar ||
 			!cfg.SandboxWorkspaceWrite.ExcludeSlashTmp ||

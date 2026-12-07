@@ -79,6 +79,7 @@ type ConfigLayer struct {
 	ReadOnly  bool           `json:"read_only"`
 	Overrides map[string]any `json:"overrides,omitempty"`
 	Warning   string         `json:"warning,omitempty"`
+	Disabled  bool           `json:"disabled,omitempty"`
 }
 
 // DefaultProjectDocMaxBytes is the default combined byte budget for AGENTS.md files.
@@ -107,6 +108,10 @@ type CodexConfig struct {
 	MCPServers                  map[string]MCPServerConfig  `json:"mcp_servers,omitempty"`
 	AgentsFiles                 []string                    `json:"agents_files,omitempty"`
 	Layers                      []ConfigLayer               `json:"layers,omitempty"`
+	ProjectsTrust               map[string]string           `json:"projects_trust,omitempty"`
+	ProjectTrusted              bool                        `json:"project_trusted"`
+	ProjectTrustLevel           string                      `json:"project_trust_level,omitempty"` // "trusted" | "untrusted" | ""
+	TitleItems                  []string                    `json:"title_items,omitempty"`
 	ModelExplicit               bool                        `json:"-"`
 	EffortExplicit              bool                        `json:"-"`
 	Warnings                    []string                    `json:"warnings,omitempty"`
@@ -119,6 +124,7 @@ type PigConfigFile struct {
 	ApprovalPolicy ApprovalPolicy  `json:"approval_policy,omitempty"`
 	SandboxMode    SandboxMode     `json:"sandbox_mode,omitempty"`
 	Profile        string          `json:"profile,omitempty"`
+	TitleItems     []string        `json:"title_items,omitempty"`
 	Statusline     []string        `json:"statusline,omitempty"`
 }
 
@@ -194,12 +200,35 @@ func LoadConfig(cwd, homeDir string) CodexConfig {
 	cfg.PigConfigPath = pigPath
 
 	userTOML := filepath.Join(codexHome, "config.toml")
-	applyTOMLLayer(&cfg, "user-codex", userTOML)
+	applyTOMLLayer(&cfg, "user-codex", userTOML, false)
+
+	// Determine project trust from user config's [projects."<path>"].trust_level
+	// (codex-rs/config/src/loader/mod.rs:1126-1157, config_toml.rs:632-643).
+	// Untrusted or unknown projects MUST NOT load project-local config, rules,
+	// MCP servers, or project AGENTS.md.
+	trustLevel := resolveProjectTrustLevel(cwd, cfg.ProjectsTrust)
+	cfg.ProjectTrustLevel = trustLevel
+	cfg.ProjectTrusted = trustLevel == "trusted"
 
 	if cwd != "" {
 		projTOML := filepath.Join(cwd, ".codex", "config.toml")
 		if filepath.Clean(projTOML) != filepath.Clean(userTOML) {
-			applyTOMLLayer(&cfg, "project-codex", projTOML)
+			if cfg.ProjectTrusted {
+				applyTOMLLayer(&cfg, "project-codex", projTOML, true)
+			} else {
+				_, statErr := os.Stat(projTOML)
+				disabledLayer := ConfigLayer{
+					Name:     "project-codex",
+					Path:     projTOML,
+					Exists:   statErr == nil,
+					ReadOnly: true,
+					Disabled: true,
+				}
+				if statErr == nil {
+					disabledLayer.Warning = "project is not trusted; ignoring project-local .codex/config.toml"
+				}
+				cfg.Layers = append(cfg.Layers, disabledLayer)
+			}
 		}
 	}
 
@@ -226,8 +255,38 @@ func LoadConfig(cwd, homeDir string) CodexConfig {
 	}
 
 	applyEnvOverrides(&cfg)
-	cfg.AgentsFiles = DiscoverAgentsFilesWithOptions(cwd, codexHome, cfg.ProjectRootMarkers, cfg.ProjectRootMarkersSet, cfg.ProjectDocFallbackFilenames)
+	if !cfg.ProjectTrusted {
+		// codex-rs/core/src/agents_md.rs:67: untrusted/unknown repositories skip project AGENTS.md.
+		cfg.AgentsFiles = DiscoverAgentsFilesWithOptions("", codexHome, cfg.ProjectRootMarkers, cfg.ProjectRootMarkersSet, cfg.ProjectDocFallbackFilenames)
+	} else {
+		cfg.AgentsFiles = DiscoverAgentsFilesWithOptions(cwd, codexHome, cfg.ProjectRootMarkers, cfg.ProjectRootMarkersSet, cfg.ProjectDocFallbackFilenames)
+	}
 	return cfg
+}
+
+// resolveProjectTrustLevel looks up cwd (and its nearest ancestor) in user
+// config's [projects."<path>"].trust_level, returning "trusted", "untrusted",
+// or "" (unknown). Matches codex-rs/config/src/config_toml.rs:632-643.
+func resolveProjectTrustLevel(cwd string, projects map[string]string) string {
+	if cwd == "" || len(projects) == 0 {
+		return ""
+	}
+	norm := normalizeSandboxPath(cwd)
+	bestLen := -1
+	bestLevel := ""
+	for rawPath, lvl := range projects {
+		pNorm := normalizeSandboxPath(rawPath)
+		if pNorm == "" {
+			continue
+		}
+		if norm == pNorm || strings.HasPrefix(norm, pNorm+string(filepath.Separator)) {
+			if len(pNorm) > bestLen {
+				bestLen = len(pNorm)
+				bestLevel = strings.ToLower(strings.TrimSpace(lvl))
+			}
+		}
+	}
+	return bestLevel
 }
 
 // DiscoverAgentsFiles finds AGENTS.override.md / AGENTS.md from codexHome and
@@ -457,7 +516,7 @@ func writeFileAtomicPreserve(path string, data []byte, defaultMode os.FileMode) 
 	return nil
 }
 
-func applyTOMLLayer(cfg *CodexConfig, name, path string) {
+func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 	layer := ConfigLayer{
 		Name:      name,
 		Path:      path,
@@ -530,9 +589,13 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string) {
 		cfg.SandboxWorkspaceWrite.ExcludeSlashTmp = v
 		layer.Overrides["sandbox_workspace_write.exclude_slash_tmp"] = v
 	}
-	if v, ok := doc.stringVal("profile"); ok && v != "" {
-		cfg.Profile = v
-		layer.Overrides["profile"] = v
+	// Per codex-rs/config/src/loader/mod.rs:132-145 (PROJECT_LOCAL_CONFIG_DENYLIST),
+	// project-local config cannot set profile/profiles/notify/model_provider(s)/otel.
+	if !isProjectLayer {
+		if v, ok := doc.stringVal("profile"); ok && v != "" {
+			cfg.Profile = v
+			layer.Overrides["profile"] = v
+		}
 	}
 	if items, ok := doc.stringSliceVal("tui.status_line"); ok && len(items) > 0 {
 		cfg.Statusline = items
@@ -575,33 +638,43 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string) {
 		layer.Overrides["compact_prompt"] = v
 	}
 
-	// [profiles.<name>]
-	for profName, fields := range doc.subtables("profiles") {
-		p := cfg.Profiles[profName]
-		if v, ok := fields["model"].(string); ok && v != "" {
-			p.Model = v
+	// [profiles.<name>] — user-only per PROJECT_LOCAL_CONFIG_DENYLIST (loader/mod.rs:140-141).
+	if !isProjectLayer {
+		for profName, fields := range doc.subtables("profiles") {
+			p := cfg.Profiles[profName]
+			if v, ok := fields["model"].(string); ok && v != "" {
+				p.Model = v
+			}
+			if v, ok := fields["model_reasoning_effort"].(string); ok {
+				if eff, valid := ParseReasoningEffort(v); valid {
+					p.Effort = eff
+				}
+			}
+			if v, ok := fields["approval_policy"].(string); ok {
+				if pol, valid := ParseApprovalPolicy(v); valid {
+					p.ApprovalPolicy = pol
+				}
+			}
+			if v, ok := fields["sandbox_mode"].(string); ok {
+				if sb, valid := ParseSandboxMode(v); valid {
+					p.SandboxMode = sb
+				}
+			}
+			if v, ok := fields["statusline"].([]string); ok && len(v) > 0 {
+				p.Statusline = v
+			}
+			cfg.Profiles[profName] = p
 		}
-		if v, ok := fields["model_reasoning_effort"].(string); ok {
-			if eff, valid := ParseReasoningEffort(v); valid {
-				p.Effort = eff
+		// [projects."<path>"].trust_level — user-only (config_toml.rs:492,632-643).
+		for projPath, fields := range doc.subtables("projects") {
+			if tl, ok := fields["trust_level"].(string); ok && strings.TrimSpace(tl) != "" {
+				if cfg.ProjectsTrust == nil {
+					cfg.ProjectsTrust = map[string]string{}
+				}
+				cfg.ProjectsTrust[projPath] = strings.ToLower(strings.TrimSpace(tl))
 			}
 		}
-		if v, ok := fields["approval_policy"].(string); ok {
-			if pol, valid := ParseApprovalPolicy(v); valid {
-				p.ApprovalPolicy = pol
-			}
-		}
-		if v, ok := fields["sandbox_mode"].(string); ok {
-			if sb, valid := ParseSandboxMode(v); valid {
-				p.SandboxMode = sb
-			}
-		}
-		if v, ok := fields["statusline"].([]string); ok && len(v) > 0 {
-			p.Statusline = v
-		}
-		cfg.Profiles[profName] = p
 	}
-
 	// [mcp_servers.<name>] and [mcp_servers.<name>.env]
 	for srvName, fields := range doc.subtables("mcp_servers") {
 		s := cfg.MCPServers[srvName]

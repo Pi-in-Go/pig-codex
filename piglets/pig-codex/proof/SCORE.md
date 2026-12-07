@@ -1,4 +1,4 @@
-# Pig-Codex Parity Scoreboard (Pass 23)
+# Pig-Codex Parity Scoreboard (Pass 24)
 
 - **Pass 5 (47 static/picker/slash scenarios)**: 15/47 identical (442 diff lines)
 - **Pass 7 (+12 live-turn & approval scenarios)**: 17/61 identical (497 diff lines)
@@ -17,13 +17,14 @@
 - **Pass 21 (Round 23 flaky fix, Linux CI sandbox guard, escalation matrix, 15-case prefix parity, pass22 honest notices & /clear fix)**: **38/61 identical (209 diff lines) on original 61; 38/81 identical (400 diff lines across 81 scenarios)**
 - **Pass 22 (Round 24 Starlark .rules parser, untrusted 100-cmd parity, Windows dangerous 20-case parity, +10 pass23 scenarios)**: **38/61 identical (209 diff lines) on original 61; 38/91 identical (478 diff lines across 91 scenarios)**
 - **Pass 23 (Round 25 Starlark-in-Go 82-case oracle, untrusted ls prompt, pass23 fixes)**: **38/61 identical (209 diff lines) on original 61; 42/91 identical (435 diff lines across 91 scenarios)**
+- **Pass 24 (Round 26 untrusted cloned-repo trust gating, /title & /diff panels, Codex slash popup order)**: **38/61 identical (214 diff lines) on original 61; 42/91 identical (429 diff lines across 91 scenarios)**
 
 Normalization strips ANSI escapes, rule borders, braille welcome art, version/model/tmp-path strings, and measured elapsed durations (`[DUR]`) in `Worked for` lines; elapsed times are measured live, never frozen.
 
 | Group | Scenario | Diff Lines | Status |
 |---|---|---:|---|
 | `pass4` | `cmd_debug_config` | 11 | diff |
-| `pass4` | `cmd_diff` | 37 | diff |
+| `pass4` | `cmd_diff` | 42 | diff |
 | `pass4` | `cmd_init_prefix` | 0 | identical |
 | `pass4` | `cmd_mcp` | 8 | diff |
 | `pass4` | `cmd_model` | 42 | diff |
@@ -89,7 +90,7 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass17` | `cmd_hooks` | 15 | diff |
 | `pass17` | `cmd_keymap` | 35 | diff |
 | `pass17` | `cmd_memories` | 9 | diff |
-| `pass17` | `cmd_title` | 16 | diff |
+| `pass17` | `cmd_title` | 5 | diff |
 | `pass17` | `key_agents_left` | 22 | diff |
 | `pass17` | `key_plan_shift_tab` | 4 | diff |
 | `pass17` | `key_warnings_f2` | 7 | diff |

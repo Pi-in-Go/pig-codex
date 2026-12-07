@@ -26,6 +26,7 @@ func TestConfigDropInReadOnlyAndPrecedence(t *testing.T) {
 	if err := os.MkdirAll(codexDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	workspace := t.TempDir()
 	userTOML := filepath.Join(codexDir, "config.toml")
 	rawTOML := strings.Join([]string{
 		`model = "o3-codex"`,
@@ -48,13 +49,14 @@ func TestConfigDropInReadOnlyAndPrecedence(t *testing.T) {
 		`args = ["-y", "docs-mcp"]`,
 		`enabled = true`,
 		`env = { API_KEY = "redacted" }`,
+		``,
+		fmt.Sprintf(`[projects.%q]`, workspace),
+		`trust_level = "trusted"`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(userTOML, []byte(rawTOML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	beforeHash := fileSHA256(t, userTOML)
-
-	workspace := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(workspace, ".codex"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -854,10 +856,13 @@ func TestExtensionLifecycleToolsAndSlashCommands(t *testing.T) {
 		t.Fatalf("expected exec_command to be blocked in read-only sandbox, got %+v", shRes)
 	}
 
-	// /diff outside a git repo returns "Not a git repository."
+	// /diff outside a git repo opens the Diff panel with git rev-parse failure.
 	h.sendRequest("cmd-diff", map[string]any{"method": "command", "tool": "diff", "args": ""})
-	if !strings.Contains(h.lastOutput(), "Not a git repository.") {
-		t.Fatalf("expected 'Not a git repository.' from /diff, got %q", h.lastOutput())
+	h.mu.Lock()
+	diffTitle := h.lastSelectTitle
+	h.mu.Unlock()
+	if diffTitle != "Diff" {
+		t.Fatalf("expected 'Diff' panel from /diff, got %q", diffTitle)
 	}
 
 	h.sendRequest("cmd-approvals", map[string]any{"method": "command", "tool": "approvals", "args": "never"})
@@ -916,6 +921,7 @@ func TestNewCommandsAndToolsParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Include malformed line + MCP server + project_doc_max_bytes to verify warnings & /mcp.
+	ws := t.TempDir()
 	tomlData := strings.Join([]string{
 		`model_reasoning_effort = "xhigh"`,
 		`project_doc_max_bytes = 24`,
@@ -929,12 +935,14 @@ func TestNewCommandsAndToolsParity(t *testing.T) {
 		`[mcp_servers.remote]`,
 		`url = "https://mcp.example.com"`,
 		`enabled = false`,
+		``,
+		fmt.Sprintf(`[projects.%q]`, ws),
+		`trust_level = "trusted"`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(tomlData), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("This AGENTS.md file is longer than 24 bytes and will be truncated.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

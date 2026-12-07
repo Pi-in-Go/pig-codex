@@ -1960,6 +1960,14 @@ func (s *codexSession) renderStructuredAutocompleteLocked(ac *fe.Autocomplete, c
 		return nil
 	}
 	pal := s.paletteLocked()
+	items := ac.Items
+	selectedIdx := ac.Selected
+	if ac.IsSlash {
+		items, selectedIdx = reorderCodexSlashItems(ac.Items, ac.Selected)
+		if len(items) == 0 {
+			return nil
+		}
+	}
 	limit := ac.MaxVisible
 	if limit <= 0 || limit > 8 {
 		limit = 8
@@ -1971,18 +1979,21 @@ func (s *codexSession) renderStructuredAutocompleteLocked(ac *fe.Autocomplete, c
 	if start < 0 {
 		start = 0
 	}
-	if ac.Selected < start {
-		start = ac.Selected
+	if selectedIdx < start {
+		start = selectedIdx
 	}
-	if ac.Selected >= start+limit {
-		start = ac.Selected - limit + 1
+	if selectedIdx >= start+limit {
+		start = selectedIdx - limit + 1
 	}
-	end := min(len(ac.Items), start+limit)
+	if start+limit > len(items) {
+		start = max(0, len(items)-limit)
+	}
+	end := min(len(items), start+limit)
 
 	maxLabelW := 0
 	labels := make([]string, end-start)
 	for i := start; i < end; i++ {
-		it := ac.Items[i]
+		it := items[i]
 		lbl := it.Label
 		if lbl == "" {
 			lbl = it.Value
@@ -1998,9 +2009,9 @@ func (s *codexSession) renderStructuredAutocompleteLocked(ac *fe.Autocomplete, c
 
 	out := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
-		it := ac.Items[i]
+		it := items[i]
 		lbl := labels[i-start]
-		selected := i == ac.Selected
+		selected := i == selectedIdx
 		lead := "  "
 		if selected {
 			lead = s.style(pal.fgAccent+ansiBold, "› ")
@@ -2020,6 +2031,88 @@ func (s *codexSession) renderStructuredAutocompleteLocked(ac *fe.Autocomplete, c
 		out = append(out, clampLineWidth(lead+styledLbl+pad+s.style(ansiDim+pal.fgMuted, desc), cols))
 	}
 	return out
+}
+
+// codexSlashPopupOrder is the exact presentation order from
+// codex-rs/tui/src/slash_command.rs:15-85, restricted to commands pig-codex provides.
+var codexSlashPopupOrder = map[string]int{
+	"model":        1,
+	"permissions":  2,
+	"skills":       3,
+	"review":       4,
+	"rename":       5,
+	"new":          6,
+	"resume":       7,
+	"fork":         8,
+	"init":         9,
+	"compact":      10,
+	"plan":         11,
+	"agents":       12,
+	"copy":         13,
+	"export":       14,
+	"diff":         15,
+	"status":       16,
+	"warnings":     17,
+	"cd":           18,
+	"pwd":          19,
+	"debug-config": 20,
+	"title":        21,
+	"statusline":   22,
+	"theme":        23,
+	"mcp":          24,
+	"plugins":      25,
+	"logout":       26,
+	"quit":         27,
+	"exit":         28,
+	"rollout":      29,
+	"ps":           30,
+	"stop":         31,
+	"clear":        32,
+}
+
+func reorderCodexSlashItems(items []fe.AutocompleteItem, selected int) ([]fe.AutocompleteItem, int) {
+	var selectedKey string
+	if selected >= 0 && selected < len(items) {
+		selectedKey = strings.TrimPrefix(strings.TrimSpace(items[selected].Value), "/")
+		if selectedKey == "" {
+			selectedKey = strings.TrimPrefix(strings.TrimSpace(items[selected].Label), "/")
+		}
+	}
+	type ranked struct {
+		item fe.AutocompleteItem
+		rank int
+	}
+	kept := make([]ranked, 0, len(items))
+	for _, it := range items {
+		key := strings.TrimPrefix(strings.TrimSpace(it.Value), "/")
+		if key == "" {
+			key = strings.TrimPrefix(strings.TrimSpace(it.Label), "/")
+		}
+		if r, ok := codexSlashPopupOrder[key]; ok {
+			kept = append(kept, ranked{item: it, rank: r})
+		}
+	}
+	if len(kept) == 0 {
+		return items, selected
+	}
+	for i := 1; i < len(kept); i++ {
+		for j := i; j > 0 && kept[j].rank < kept[j-1].rank; j-- {
+			kept[j], kept[j-1] = kept[j-1], kept[j]
+		}
+	}
+	out := make([]fe.AutocompleteItem, len(kept))
+	newSel := 0
+	for i, r := range kept {
+		out[i] = r.item
+		key := strings.TrimPrefix(strings.TrimSpace(r.item.Value), "/")
+		if key == "" {
+			key = strings.TrimPrefix(strings.TrimSpace(r.item.Label), "/")
+		}
+		if key == selectedKey {
+			newSel = i
+		}
+	}
+	return out, newSel
 }
 
 // formatMentionPopupRows formats stock dock.below @-file mention lines to upstream's "› path" style.
@@ -2537,7 +2630,12 @@ func isCodexStatusSelector(sel fe.Selector) bool {
 
 func isCodexStatuslineSelector(sel fe.Selector) bool {
 	t := strings.TrimSpace(sel.Title)
-	return t == "Configure Status Line" || strings.HasPrefix(t, "Configure Status Line\n")
+	return t == "Configure Status Line" || strings.HasPrefix(t, "Configure Status Line\n") ||
+		t == "Configure Terminal Title" || strings.HasPrefix(t, "Configure Terminal Title\n")
+}
+
+func isCodexDiffSelector(sel fe.Selector) bool {
+	return strings.TrimSpace(sel.Title) == "Diff"
 }
 
 func isCodexPluginsSelector(sel fe.Selector) bool {
@@ -2703,14 +2801,21 @@ func (s *codexSession) renderStatusCardSelectorLocked(sel fe.Selector, cols, max
 // (codex-rs/tui/src/bottom_pane/status_line_setup.rs:354-410).
 func (s *codexSession) renderStatuslineSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
 	pal := s.paletteLocked()
+	titleLines := strings.Split(strings.TrimSpace(sel.Title), "\n")
+	heading := titleLines[0]
+	sub := "Select which items to display in the status line."
+	if len(titleLines) > 1 {
+		sub = titleLines[1]
+	}
+	isTitle := heading == "Configure Terminal Title"
 	out := []string{
-		clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, "Configure Status Line"), cols),
-		clampLineWidth("  "+s.style(pal.fgSubtle, "Select which items to display in the status line."), cols),
+		clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, heading), cols),
+		clampLineWidth("  "+s.style(pal.fgSubtle, sub), cols),
 		"",
 		clampLineWidth("  "+s.style(pal.fgMuted, "Type to search"), cols),
 		"",
 	}
-	maxItems := max(1, min(7, min(len(sel.Items), maxRows-len(out)-3)))
+	maxItems := max(1, min(8, min(len(sel.Items), maxRows-len(out)-3)))
 	for i := range maxItems {
 		it := sel.Items[i]
 		marker := "  "
@@ -2720,21 +2825,37 @@ func (s *codexSession) renderStatuslineSelectorLocked(sel fe.Selector, cols, max
 			style = pal.fgPrimary + ansiBold
 		}
 		out = append(out, clampLineWidth(marker+s.style(style, it.Label), cols))
-		if i == 0 && len(sel.Items) > 1 {
+		if !isTitle && i == 0 && len(sel.Items) > 1 {
 			out = append(out, clampLineWidth("  "+s.style(pal.fgBorder, "───────────────────────"), cols))
 		}
 	}
 	if len(sel.Items) > maxItems {
 		out = append(out, clampLineWidth(s.style(pal.fgMuted, "↓"), cols))
 	}
-	preview := strings.Join(s.renderStatuslineSegmentsLocked(), " · ")
-	if preview != "" {
+	if isTitle {
+		out = append(out, clampLineWidth("  "+s.style(pal.fgSubtle, "[ ! ] Action Required | thread name | "+s.relativizeCwdLocked(s.effectiveCwdLocked())), cols))
+	} else if preview := strings.Join(s.renderStatuslineSegmentsLocked(), " · "); preview != "" {
 		out = append(out, clampLineWidth("  "+s.style(pal.fgSubtle, preview), cols))
 	}
 	out = append(out, clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "space toggle · ←/→ reorder · enter save · esc cancel"), cols))
 	if len(out) > maxRows && maxRows > 0 {
 		out = out[:maxRows]
 	}
+	return out
+}
+
+// renderDiffSelectorLocked renders Codex's /diff panel
+// (codex-rs/tui/src/app/diff_view.rs).
+func (s *codexSession) renderDiffSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
+	pal := s.paletteLocked()
+	out := []string{
+		clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, "Diff")+"       "+s.style(pal.fgMuted, "×"), cols),
+	}
+	bodyBudget := max(1, maxRows-2)
+	for i := 0; i < len(sel.Items) && i < bodyBudget; i++ {
+		out = append(out, clampLineWidth("  "+s.styleDiffLine(sel.Items[i].Label, pal, max(4, cols-2)), cols))
+	}
+	out = append(out, clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "esc close · ↑/↓ read · f3 find …"), cols))
 	return out
 }
 
@@ -2872,6 +2993,9 @@ func (s *codexSession) renderSelectorLocked(sel fe.Selector, cols, maxRows int) 
 	}
 	if isCodexStatuslineSelector(sel) {
 		return s.renderStatuslineSelectorLocked(sel, cols, maxRows)
+	}
+	if isCodexDiffSelector(sel) {
+		return s.renderDiffSelectorLocked(sel, cols, maxRows)
 	}
 	if isCodexPluginsSelector(sel) {
 		return s.renderPluginsSelectorLocked(sel, cols, maxRows)
