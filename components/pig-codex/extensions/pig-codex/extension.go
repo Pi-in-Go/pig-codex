@@ -517,6 +517,8 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		{"hooks", "view and manage lifecycle hooks", "pig-codex does not provide /hooks (lifecycle hooks are not supported)."},
 		{"experimental", "toggle experimental features", "pig-codex does not provide /experimental (experimental feature flags are not supported)."},
 		{"config", "configure Codex preferences", "pig-codex does not provide /config (use /debug-config, /permissions, /statusline, /theme, or /effort)."},
+		{"memories", "configure memory use and generation", "pig-codex does not provide /memories (server-side memories are not supported)."},
+		{"feedback", "send logs to maintainers", "pig-codex does not provide /feedback (OpenAI feedback uploads are not supported)."},
 	} {
 		u := unsupported
 		ext.Command(u.name, u.desc, func(ctx sdk.Context, _ string) error {
@@ -762,11 +764,14 @@ func (s *codexRuntime) buildPromptSection() string {
 	}
 
 	var writableRoots []string
-	if cfg.SandboxMode == SandboxWorkspaceWrite && cwd != "" {
-		writableRoots = []string{cwd}
+	if cfg.SandboxMode == SandboxWorkspaceWrite {
+		if cwd != "" {
+			writableRoots = append(writableRoots, cwd)
+		}
+		writableRoots = append(writableRoots, cfg.SandboxWorkspaceWrite.WritableRoots...)
 	}
 	netAccess := "restricted"
-	if cfg.SandboxMode == SandboxDangerFullAccess {
+	if cfg.SandboxMode == SandboxDangerFullAccess || (cfg.SandboxMode == SandboxWorkspaceWrite && cfg.SandboxWorkspaceWrite.NetworkAccess) {
 		netAccess = "enabled"
 	}
 
@@ -1677,37 +1682,40 @@ func (s *codexRuntime) cmdDebugConfig(ctx sdk.Context) error {
 	cfg := s.cfg
 	s.mu.RUnlock()
 
+	// Format mirrors codex-rs/tui/src/debug_config.rs:122-157, 390-396.
 	var b strings.Builder
-	b.WriteString("PiG-Codex Resolved Config\n")
-	fmt.Fprintf(&b, "  CodexHome (read-only): %s\n", cfg.CodexHome)
-	fmt.Fprintf(&b, "  PigConfig (writable):  %s\n", cfg.PigConfigPath)
-	fmt.Fprintf(&b, "  Model: %s | Effort: %s | Approvals: %s | Sandbox: %s\n",
-		cfg.Model, cfg.Effort, cfg.ApprovalPolicy, cfg.SandboxMode)
-	b.WriteString("Layers:\n")
-	for _, l := range cfg.Layers {
-		status := "missing"
-		if l.Exists {
-			status = "loaded"
+	b.WriteString("/debug-config\n\n")
+	b.WriteString("Config layer stack (lowest precedence first):\n")
+	if len(cfg.Layers) == 0 {
+		b.WriteString("  <none>\n")
+	} else {
+		idx := 1
+		for _, l := range cfg.Layers {
+			if !l.Exists {
+				continue
+			}
+			name := l.Name
+			switch name {
+			case "user-codex":
+				name = "user"
+			case "project-codex":
+				name = "project"
+			}
+			fmt.Fprintf(&b, "  %d. %s (%s) (enabled)\n", idx, name, l.Path)
+			if l.Warning != "" {
+				fmt.Fprintf(&b, "     reason: %s\n", l.Warning)
+			}
+			idx++
 		}
-		ro := "rw"
-		if l.ReadOnly {
-			ro = "ro"
-		}
-		fmt.Fprintf(&b, "  - %s (%s, %s): %s\n", l.Name, status, ro, l.Path)
-		if l.Warning != "" {
-			fmt.Fprintf(&b, "      warning: %s\n", l.Warning)
+		if idx == 1 {
+			b.WriteString("  <none>\n")
 		}
 	}
+	b.WriteString("\nRequirements:\n  <none>\n")
 	if len(cfg.AgentsFiles) > 0 {
-		b.WriteString("AGENTS.md files:\n")
+		b.WriteString("\nAGENTS.md files:\n")
 		for _, f := range cfg.AgentsFiles {
 			fmt.Fprintf(&b, "  - %s\n", f)
-		}
-	}
-	if len(cfg.Warnings) > 0 {
-		b.WriteString("Warnings:\n")
-		for _, w := range cfg.Warnings {
-			fmt.Fprintf(&b, "  - %s\n", w)
 		}
 	}
 	return sendCommandOutput(ctx, strings.TrimRight(b.String(), "\n"))

@@ -1,4 +1,4 @@
-# Pig-Codex Parity Scoreboard (Pass 19)
+# Pig-Codex Parity Scoreboard (Pass 20)
 
 - **Pass 5 (47 static/picker/slash scenarios)**: 15/47 identical (442 diff lines)
 - **Pass 7 (+12 live-turn & approval scenarios)**: 17/61 identical (497 diff lines)
@@ -13,12 +13,13 @@
 - **Pass 17 (Round 17 patch safety, modals, +10 inventory scenarios)**: 32/61 original (308 diff), 32/71 total (544 diff)
 - **Pass 18 (Round 18 offline plugin record, shell matrix, Command Center)**: 33/61 original (296 diff), 33/71 total (504 diff)
 - **Pass 19 (Round 19 real apply_patch catalog, dangerous-cmd & Windows tests, honest notices)**: **35/61 identical (282 diff lines) on original 61; 35/71 identical (445 diff lines across 71 scenarios)**
+- **Pass 20 (Round 22 patch preview, net/roots sandbox, screens, +10 scenarios)**: **38/61 identical (209 diff lines) on original 61; 38/81 identical (431 diff lines across 81 scenarios)**
 
 Normalization strips ANSI escapes, rule borders, braille welcome art, version/model/tmp-path strings, and measured elapsed durations (`[DUR]`) in `Worked for` lines; elapsed times are measured live, never frozen.
 
 | Group | Scenario | Diff Lines | Status |
 |---|---|---:|---|
-| `pass4` | `cmd_debug_config` | 25 | diff |
+| `pass4` | `cmd_debug_config` | 11 | diff |
 | `pass4` | `cmd_diff` | 37 | diff |
 | `pass4` | `cmd_init_prefix` | 0 | identical |
 | `pass4` | `cmd_mcp` | 8 | diff |
@@ -37,19 +38,19 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass4` | `cmd_status` | 1 | diff |
 | `pass4` | `cmd_statusline` | 2 | diff |
 | `pass4` | `cmd_stop` | 0 | identical |
-| `pass4` | `cmd_theme` | 19 | diff |
+| `pass4` | `cmd_theme` | 14 | diff |
 | `pass4` | `cmd_warnings` | 7 | diff |
 | `pass4` | `key_bash_bang` | 0 | identical |
 | `pass4` | `key_mention_at` | 1 | diff |
 | `pass4` | `key_shortcuts_esc` | 0 | identical |
-| `pass4` | `key_shortcuts_qmark` | 22 | diff |
+| `pass4` | `key_shortcuts_qmark` | 0 | identical |
 | `pass4` | `key_skill_dollar` | 0 | identical |
 | `pass4` | `slash_popup` | 13 | diff |
 | `pass4` | `slash_popup_down` | 13 | diff |
 | `pass4` | `slash_popup_esc` | 0 | identical |
 | `pass4` | `startup_122x40` | 0 | identical |
 | `pass4-80x24` | `cmd_status_80x24` | 2 | diff |
-| `pass4-80x24` | `key_shortcuts_80x24` | 22 | diff |
+| `pass4-80x24` | `key_shortcuts_80x24` | 2 | diff |
 | `pass4-80x24` | `slash_popup_80x24` | 14 | diff |
 | `pass4-80x24` | `startup_80x24` | 0 | identical |
 | `pass4-100x30` | `cmd_permissions_100x30` | 7 | diff |
@@ -72,8 +73,8 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass7` | `exec_approval_open` | 0 | identical |
 | `pass7` | `full_turn_122x40` | 0 | identical |
 | `pass7` | `patch_approval_answered` | 0 | identical |
-| `pass7` | `patch_approval_moved` | 6 | diff |
-| `pass7` | `patch_approval_open` | 6 | diff |
+| `pass7` | `patch_approval_moved` | 0 | identical |
+| `pass7` | `patch_approval_open` | 0 | identical |
 | `pass7` | `turn_failing_cmd` | 0 | identical |
 | `pass7` | `turn_multi_patch` | 0 | identical |
 | `pass7` | `turn_two_turns` | 4 | diff |
@@ -81,11 +82,21 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass7-100x30` | `full_turn_100x30` | 3 | diff |
 | `pass17` | `cmd_config` | 12 | diff |
 | `pass17` | `cmd_experimental` | 13 | diff |
-| `pass17` | `cmd_feedback` | 18 | diff |
+| `pass17` | `cmd_feedback` | 11 | diff |
 | `pass17` | `cmd_hooks` | 15 | diff |
 | `pass17` | `cmd_keymap` | 35 | diff |
-| `pass17` | `cmd_memories` | 17 | diff |
+| `pass17` | `cmd_memories` | 9 | diff |
 | `pass17` | `cmd_title` | 16 | diff |
-| `pass17` | `key_agents_left` | 26 | diff |
+| `pass17` | `key_agents_left` | 22 | diff |
 | `pass17` | `key_plan_shift_tab` | 4 | diff |
 | `pass17` | `key_warnings_f2` | 7 | diff |
+| `pass22` | `cmd_apps` | 5 | diff |
+| `pass22` | `cmd_clear` | 9 | diff |
+| `pass22` | `cmd_daemon` | 13 | diff |
+| `pass22` | `cmd_mention` | 9 | diff |
+| `pass22` | `cmd_new` | 6 | diff |
+| `pass22` | `cmd_presets` | 13 | diff |
+| `pass22` | `cmd_usage` | 9 | diff |
+| `pass22` | `cmd_vim` | 12 | diff |
+| `pass22` | `key_history_ctrl_r` | 1 | diff |
+| `pass22` | `key_transcript_ctrl_t` | 1 | diff |

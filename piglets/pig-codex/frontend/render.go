@@ -1115,6 +1115,9 @@ func (s *codexSession) renderToolCardLocked(card fe.ToolCard, cols int) []string
 	isRunning := card.Status == fe.ToolRunning || card.Status == fe.ToolPending
 	title := formatCodexToolTitle(card)
 	if isRunning {
+		if lines := s.renderRunningPatchPreviewLocked(card, cols); len(lines) > 0 {
+			return lines
+		}
 		runningTitle := formatCodexRunningToolTitle(card)
 		return []string{clampLineWidth("    "+s.style(pal.fgMuted, "▸ ")+s.style(pal.fgPrimary, runningTitle), cols)}
 	}
@@ -1349,6 +1352,184 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+type parsedPatchFile struct {
+	kind     string // "add", "delete", "update"
+	path     string
+	movePath string
+	added    int
+	removed  int
+	lines    []patchPreviewLine
+}
+
+type patchPreviewLine struct {
+	lineNo int
+	sign   byte // '+', '-', ' '
+	text   string
+}
+
+func extractPatchTextFromArgs(args map[string]any) string {
+	if len(args) == 0 {
+		return ""
+	}
+	for _, k := range []string{"input", "patch"} {
+		if v, ok := args[k].(string); ok && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func parsePatchPreviewFiles(patchText string) []parsedPatchFile {
+	rawLines := strings.Split(strings.ReplaceAll(patchText, "\r\n", "\n"), "\n")
+	var files []parsedPatchFile
+	var cur *parsedPatchFile
+	flush := func() {
+		if cur != nil {
+			files = append(files, *cur)
+			cur = nil
+		}
+	}
+	lineNo := 1
+	for _, raw := range rawLines {
+		trimmed := strings.TrimSpace(raw)
+		switch {
+		case trimmed == "*** Begin Patch" || trimmed == "*** End Patch" || strings.HasPrefix(trimmed, "*** Environment ID:"):
+			continue
+		case strings.HasPrefix(trimmed, "*** Add File: "):
+			flush()
+			cur = &parsedPatchFile{kind: "add", path: strings.TrimSpace(strings.TrimPrefix(trimmed, "*** Add File: "))}
+			lineNo = 1
+		case strings.HasPrefix(trimmed, "*** Delete File: "):
+			flush()
+			cur = &parsedPatchFile{kind: "delete", path: strings.TrimSpace(strings.TrimPrefix(trimmed, "*** Delete File: "))}
+			lineNo = 1
+		case strings.HasPrefix(trimmed, "*** Update File: "):
+			flush()
+			cur = &parsedPatchFile{kind: "update", path: strings.TrimSpace(strings.TrimPrefix(trimmed, "*** Update File: "))}
+			lineNo = 1
+		case cur != nil && strings.HasPrefix(trimmed, "*** Move to: "):
+			cur.movePath = strings.TrimSpace(strings.TrimPrefix(trimmed, "*** Move to: "))
+		case cur != nil && (trimmed == "@@" || strings.HasPrefix(raw, "@@ ") || trimmed == "*** End of File"):
+			continue
+		case cur != nil && len(raw) > 0:
+			switch raw[0] {
+			case '+':
+				cur.added++
+				cur.lines = append(cur.lines, patchPreviewLine{lineNo: lineNo, sign: '+', text: raw[1:]})
+				lineNo++
+			case '-':
+				cur.removed++
+				cur.lines = append(cur.lines, patchPreviewLine{lineNo: lineNo, sign: '-', text: raw[1:]})
+				lineNo++
+			case ' ':
+				cur.lines = append(cur.lines, patchPreviewLine{lineNo: lineNo, sign: ' ', text: raw[1:]})
+				lineNo++
+			}
+		}
+	}
+	flush()
+	return files
+}
+
+// renderRunningPatchPreviewLocked renders upstream Codex's pending patch preview
+// (codex-rs/tui/src/diff_render.rs:436-514, history_cell/patches.rs:47-54,
+// history_cell/activity_preview.rs:7, transcript_view/layout.rs:41-57)
+// while an apply_patch tool call is awaiting approval.
+func (s *codexSession) renderRunningPatchPreviewLocked(card fe.ToolCard, cols int) []string {
+	name := strings.ToLower(strings.TrimSpace(card.Name))
+	if name != "apply_patch" && name != "patch" {
+		return nil
+	}
+	patchText := extractPatchTextFromArgs(card.Arguments)
+	if patchText == "" {
+		return nil
+	}
+	files := parsePatchPreviewFiles(patchText)
+	if len(files) == 0 {
+		return nil
+	}
+	pal := s.paletteLocked()
+	expanded := s.patchDetailsExpanded || s.expandTools || card.Expanded
+	const detailPreviewLines = 3 // history_cell/activity_preview.rs:7
+
+	var out []string
+	formatCounts := func(added, removed int) string {
+		return "(" + s.style(pal.fgDiffAdd, fmt.Sprintf("+%d", added)) + " " +
+			s.style(pal.fgDiffDel, fmt.Sprintf("-%d", removed)) + ")"
+	}
+	formatPath := func(f parsedPatchFile) string {
+		if f.movePath != "" {
+			return f.path + " → " + f.movePath
+		}
+		return f.path
+	}
+
+	if len(files) == 1 {
+		f := files[0]
+		verb := "Edited"
+		switch f.kind {
+		case "add":
+			verb = "Added"
+		case "delete":
+			verb = "Deleted"
+		}
+		hdr := s.style(ansiDim, "• ") + s.style(pal.fgPrimary+ansiBold, verb) + " " +
+			s.style(pal.fgPrimary, formatPath(f)) + " " + formatCounts(f.added, f.removed)
+		out = append(out, clampLineWidth(hdr, cols))
+	} else {
+		totalAdd, totalDel := 0, 0
+		for _, f := range files {
+			totalAdd += f.added
+			totalDel += f.removed
+		}
+		hdr := s.style(ansiDim, "• ") + s.style(pal.fgPrimary+ansiBold, "Edited") +
+			fmt.Sprintf(" %d files ", len(files)) + formatCounts(totalAdd, totalDel)
+		out = append(out, clampLineWidth(hdr, cols))
+	}
+
+	for idx, f := range files {
+		if idx > 0 {
+			out = append(out, "")
+		}
+		if len(files) > 1 {
+			subHdr := s.style(ansiDim, "  └ ") + s.style(pal.fgPrimary, formatPath(f)) + " " + formatCounts(f.added, f.removed)
+			out = append(out, clampLineWidth(subHdr, cols))
+		}
+		limit := len(f.lines)
+		if !expanded && limit > detailPreviewLines {
+			limit = detailPreviewLines
+		}
+		gutterW := 1
+		for i := range limit {
+			if w := len(strconv.Itoa(f.lines[i].lineNo)); w > gutterW {
+				gutterW = w
+			}
+		}
+		for i := range limit {
+			pl := f.lines[i]
+			numStr := fmt.Sprintf("%*d ", gutterW, pl.lineNo)
+			body := string(pl.sign) + pl.text
+			var styledBody string
+			switch pl.sign {
+			case '+':
+				styledBody = s.style(pal.fgDiffAdd, body)
+			case '-':
+				styledBody = s.style(pal.fgDiffDel, body)
+			default:
+				styledBody = s.style(pal.fgSubtle, body)
+			}
+			out = append(out, clampLineWidth("    "+s.style(pal.fgMuted, numStr)+styledBody, cols))
+		}
+	}
+
+	disclosure := "+ Show details"
+	if expanded {
+		disclosure = "− Hide details"
+	}
+	out = append(out, clampLineWidth("    "+s.style(pal.fgMuted, disclosure), cols))
+	return out
+}
+
 func (s *codexSession) styleDiffLine(line string, pal themePalette, avail int) string {
 	trunc := tui.TruncateToWidth(line, avail, "…", false)
 	switch {
@@ -1553,7 +1734,11 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 			remaining -= len(drawer)
 		}
 	} else if s.shortcutsOpen && remaining >= 3 {
-		drawer := s.renderShortcutsDrawerLocked(cols, min(remaining, 10))
+		maxDrawer := min(remaining, 16)
+		if rows <= 24 {
+			maxDrawer = min(remaining, 11)
+		}
+		drawer := s.renderShortcutsDrawerLocked(cols, maxDrawer)
 		if len(drawer) > 0 && len(drawer) <= remaining {
 			prefix = append(prefix, drawer...)
 			remaining -= len(drawer)
@@ -2099,29 +2284,156 @@ func (s *codexSession) renderShortcutsDrawerLocked(cols, maxRows int) []string {
 		return nil
 	}
 	pal := s.paletteLocked()
-	entries := [][2]string{
-		{"Enter", "send prompt"},
-		{"Shift+Tab", "toggle plan mode"},
-		{"← / Ctrl+X a", "toggle Command Center sidebar"},
-		{"Ctrl+T / Ctrl+O", "expand / collapse tool output"},
-		{"Ctrl+P", "collapse / expand plan card"},
-		{"PgUp / PgDn", "scroll transcript (End jumps to bottom)"},
-		{"F2", "view warnings drawer"},
-		{"?", "toggle this shortcuts drawer (Esc to close)"},
+	// Port of codex-rs/tui/src/bottom_pane/shortcut_overlay.rs:192-290, 322-503
+	// and codex-rs/tui/src/shortcut_help.rs:38-100.
+	type shortcutEntry struct {
+		key    string
+		action string
 	}
-	maxItems := max(1, maxRows-2)
-	if len(entries) > maxItems {
-		entries = entries[:maxItems]
+	type shortcutGroup struct {
+		title   string
+		entries []shortcutEntry
 	}
-	out := make([]string, 0, len(entries)+2)
-	out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, pal.fgAccent+ansiBold, "  Shortcuts", ansiDim+pal.fgMuted, "  (? or Esc to close)"))
-	for _, e := range entries {
-		keyCol := fmt.Sprintf("  %-18s", e[0])
-		desc := tui.TruncateToWidth(e[1], max(4, cols-tui.VisibleWidth(keyCol)-1), "…", false)
-		out = append(out, s.renderShadedBandRow(cols, pal.bgDrawer, pal.fgPrimary+ansiBold, keyCol, pal.fgMuted, desc))
+	groups := [3]shortcutGroup{
+		{
+			title: "Compose",
+			entries: []shortcutEntry{
+				{"/", "Commands"},
+				{"@", "Mention files"},
+				{"!", "Shell command"},
+				{"⌃j", "New line"},
+				{"⌃v", "Paste image"},
+				{"⌃g", "External editor"},
+				{"⌃r", "Search history"},
+				{"esc esc", "Edit last message"},
+			},
+		},
+		{
+			title: "Session",
+			entries: []shortcutEntry{
+				{"tab", "Queue message"},
+				{"⇧tab", "Change mode"},
+				{"⌥,", "Less reasoning"},
+				{"⌥.", "More reasoning"},
+				{"f8", "Voice"},
+				{"←", "Agents (empty prompt)"},
+				{"⌥← / ⌥→", "Subagents (empty prompt)"},
+				{"f4", "Inspect activity"},
+				{"⌃c", "Interrupt"},
+			},
+		},
+		{
+			title: "Transcript (open first)",
+			entries: []shortcutEntry{
+				{"⌃t", "Open transcript"},
+				{"f3", "Find text"},
+				{"pgup / pgdn", "Scroll"},
+				{"⌃space", "Start selection"},
+				{"⌃home / ⌃end", "Top / latest"},
+				{"⇧⌥, / ⇧⌥.", "Top / latest"},
+			},
+		},
 	}
-	out = append(out, s.renderShadedEmptyRow(cols, pal.bgDrawer))
-	return out
+
+	formatGroup := func(g shortcutGroup) ([]string, int) {
+		keyW := 0
+		for _, e := range g.entries {
+			if w := tui.VisibleWidth(e.key); w > keyW {
+				keyW = w
+			}
+		}
+		plainLines := make([]string, 0, len(g.entries)+1)
+		styledLines := make([]string, 0, len(g.entries)+1)
+		plainLines = append(plainLines, g.title)
+		styledLines = append(styledLines, s.style(pal.fgPrimary+ansiBold, g.title))
+		for _, e := range g.entries {
+			pad := strings.Repeat(" ", max(0, keyW-tui.VisibleWidth(e.key))+2)
+			plainLines = append(plainLines, e.key+pad+e.action)
+			styledLines = append(styledLines, s.style(pal.fgAccent, e.key)+pad+s.style(pal.fgPrimary, e.action))
+		}
+		maxW := 0
+		for _, pl := range plainLines {
+			if w := tui.VisibleWidth(pl); w > maxW {
+				maxW = w
+			}
+		}
+		return styledLines, maxW
+	}
+
+	var colLines [3][]string
+	var colW [3]int
+	for i, g := range groups {
+		colLines[i], colW[i] = formatGroup(g)
+	}
+
+	const colGap = 4
+	avail := max(1, cols-2)
+	var body []string
+	mergeCols := func(colsSlice [][]string, widths []int) []string {
+		h := 0
+		for _, c := range colsSlice {
+			if len(c) > h {
+				h = len(c)
+			}
+		}
+		res := make([]string, 0, h)
+		for r := range h {
+			var b strings.Builder
+			b.WriteString("  ")
+			for ci, c := range colsSlice {
+				cell := ""
+				if r < len(c) {
+					cell = c[r]
+				}
+				b.WriteString(cell)
+				if ci+1 < len(colsSlice) {
+					pad := max(0, widths[ci]-tui.VisibleWidth(cell)) + colGap
+					b.WriteString(strings.Repeat(" ", pad))
+				}
+			}
+			res = append(res, clampLineWidth(b.String(), cols))
+		}
+		return res
+	}
+
+	if colW[0]+colW[1]+colW[2]+colGap*2 <= avail {
+		body = mergeCols(colLines[:], colW[:])
+	} else if colW[0]+colGap+max(colW[1], colW[2]) <= avail {
+		right := make([]string, 0, len(colLines[1])+1+len(colLines[2]))
+		right = append(right, colLines[1]...)
+		right = append(right, "")
+		right = append(right, colLines[2]...)
+		body = mergeCols([][]string{colLines[0], right}, []int{colW[0], max(colW[1], colW[2])})
+	} else {
+		for i, c := range colLines {
+			if i > 0 {
+				body = append(body, "")
+			}
+			for _, ln := range c {
+				body = append(body, clampLineWidth("  "+ln, cols))
+			}
+		}
+	}
+
+	heading := clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, "Keyboard shortcuts")+s.style(pal.fgMuted, "  ·  Tab: Keyboard"), cols)
+	footer := clampLineWidth("  "+s.style(pal.fgAccent, "/keymap")+s.style(pal.fgMuted, " customize"), cols)
+	lines := make([]string, 0, len(body)+4)
+	lines = append(lines, heading, "")
+	lines = append(lines, body...)
+	lines = append(lines, "", footer)
+
+	// Clamp height matching shortcut_overlay.rs:491-501.
+	if len(lines) > maxRows && maxRows > 0 {
+		bodyBudget := max(0, maxRows-1)
+		if bodyBudget > 1 {
+			lines = lines[:bodyBudget-1]
+			lines = append(lines, clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "… resize to see all"), cols))
+		} else {
+			lines = lines[:0]
+		}
+		lines = append(lines, footer)
+	}
+	return lines
 }
 
 func (s *codexSession) renderWarningsDrawerLocked(cols, maxRows int) []string {
@@ -2214,7 +2526,8 @@ func isCodexBorderlessPicker(sel fe.Selector) bool {
 	t := strings.TrimSpace(sel.Title)
 	return t == "Skills" || strings.HasPrefix(t, "Skills\n") ||
 		t == "Select a review preset" ||
-		t == "Update Model Permissions"
+		t == "Update Model Permissions" ||
+		t == "Select Syntax Theme" || strings.HasPrefix(t, "Select Syntax Theme\n")
 }
 
 func isCodexStatusSelector(sel fe.Selector) bool {
@@ -2817,8 +3130,13 @@ func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working, co
 	}
 
 	// Line 2: left hint + right-aligned warning badge, Shell mode, or plan mode indicator.
-	// Upstream shows "  tab to queue message" while working with a draft,
+	// Upstream shows "? / esc close" when the shortcut overlay is open
+	// (codex-rs/tui/src/bottom_pane/shortcut_overlay.rs:464-477),
+	// "  tab to queue message" while working with a draft,
 	// "  esc to interrupt" while working with an empty composer, and "? for shortcuts" when idle & empty.
+	if s.shortcutsOpen {
+		return []string{line1, clampLineWidth("  "+s.style(pal.fgPrimary, "?")+s.style(pal.fgMuted, " / ")+s.style(pal.fgPrimary, "esc")+s.style(pal.fgMuted, " close"), cols)}
+	}
 	leftText := "  ? for shortcuts"
 	if len(s.codexState.Sessions) > 1 {
 		leftText = "  ← for agents · ? for shortcuts"

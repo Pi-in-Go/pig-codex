@@ -2,6 +2,8 @@ package pigcodex
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1234,6 +1236,241 @@ func TestUpstreamSandboxPolicyExtendedCorpus(t *testing.T) {
 			if !found {
 				t.Errorf("missing proactive exclusion %q in %v", want, roots[0].ExcludedSubpaths)
 			}
+		}
+	})
+}
+
+// TestRealOSSandboxNetworkAccess starts a real local TCP listener and executes
+// a real sandboxed process attempting to connect to it under every sandbox mode
+// and [sandbox_workspace_write].network_access combination, verifying whether
+// the listener actually observed an incoming connection.
+func TestRealOSSandboxNetworkAccess(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skipf("real OS sandbox network test skipped on %s", runtime.GOOS)
+	}
+	if !HasOSSandbox() {
+		t.Skipf("no OS sandbox backend available on %s", runtime.GOOS)
+	}
+
+	ws := t.TempDir()
+	mgr := newExecManager()
+	defer mgr.stopAll()
+	noLogin := false
+
+	probe := func(t *testing.T, cfg ExecSandboxConfig) (connected bool, res ExecOutputResult) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("net.Listen: %v", err)
+		}
+		defer ln.Close()
+		port := ln.Addr().(*net.TCPAddr).Port
+
+		connCh := make(chan bool, 1)
+		go func() {
+			c, err := ln.Accept()
+			if err == nil {
+				_ = c.Close()
+				connCh <- true
+				return
+			}
+			connCh <- false
+		}()
+
+		pyCmd := fmt.Sprintf(
+			`python3 -c "import socket,sys; s=socket.socket(); s.settimeout(2); s.connect(('127.0.0.1',%d)); s.close(); print('CONNECTED')"`,
+			port,
+		)
+		res, err = mgr.start(context.Background(), ws, pyCmd, 15000, 0, ExecStartOptions{
+			Shell:   "/bin/sh",
+			Login:   &noLogin,
+			Sandbox: &cfg,
+		})
+		if err != nil {
+			t.Fatalf("execManager.start: %v", err)
+		}
+		_ = ln.Close()
+		select {
+		case connected = <-connCh:
+		case <-time.After(2 * time.Second):
+			connected = false
+		}
+		return connected, res
+	}
+
+	cases := []struct {
+		name          string
+		cfg           ExecSandboxConfig
+		wantConnected bool
+	}{
+		{
+			name:          "read_only_blocks_network",
+			cfg:           ExecSandboxConfig{Mode: SandboxReadOnly, WorkspaceRoot: ws, Workdir: ws, NetworkAccess: false},
+			wantConnected: false,
+		},
+		{
+			name:          "workspace_write_default_blocks_network",
+			cfg:           ExecSandboxConfig{Mode: SandboxWorkspaceWrite, WorkspaceRoot: ws, Workdir: ws, NetworkAccess: false},
+			wantConnected: false,
+		},
+		{
+			name:          "workspace_write_network_access_true_allows_network",
+			cfg:           ExecSandboxConfig{Mode: SandboxWorkspaceWrite, WorkspaceRoot: ws, Workdir: ws, NetworkAccess: true},
+			wantConnected: true,
+		},
+		{
+			name:          "danger_full_access_allows_network",
+			cfg:           ExecSandboxConfig{Mode: SandboxDangerFullAccess, WorkspaceRoot: ws, Workdir: ws, NetworkAccess: true},
+			wantConnected: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, res := probe(t, tc.cfg)
+			if got != tc.wantConnected {
+				t.Fatalf("connected=%v, want %v (exit=%d output=%q)", got, tc.wantConnected, res.ExitCode, res.Output)
+			}
+		})
+	}
+}
+
+// TestRealOSSandboxWritableRootsAndProtectedPaths verifies real write attempts
+// under the active OS sandbox (macOS Seatbelt or Linux bwrap) for:
+//   - /tmp allowed by default and blocked when exclude_slash_tmp=true
+//   - $TMPDIR allowed by default and blocked when exclude_tmpdir_env_var=true
+//   - configured [sandbox_workspace_write].writable_roots allowed
+//   - read-only subpaths and protected metadata (.git, .codex, .agents, .aws,
+//     and gitdir pointer target) blocked inside writable roots
+func TestRealOSSandboxWritableRootsAndProtectedPaths(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skipf("real OS sandbox writable-roots test skipped on %s", runtime.GOOS)
+	}
+	if !HasOSSandbox() {
+		t.Skipf("no OS sandbox backend available on %s", runtime.GOOS)
+	}
+
+	homeDir, err := os.UserHomeDir()
+	if err != nil || homeDir == "" {
+		t.Skip("no HOME directory available")
+	}
+	baseDir, err := os.MkdirTemp(homeDir, ".pig-codex-sb-roots-*")
+	if err != nil {
+		t.Fatalf("create base probe dir under HOME: %v", err)
+	}
+	defer os.RemoveAll(baseDir)
+
+	ws := filepath.Join(baseDir, "ws")
+	extraRoot := filepath.Join(baseDir, "extra-writable")
+	customTmp := filepath.Join(baseDir, "custom-tmpdir")
+	roSub := filepath.Join(ws, "ro-sub")
+	gitTarget := filepath.Join(ws, "worktree-gitdir")
+	for _, d := range []string{ws, extraRoot, customTmp, roSub, gitTarget} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Create a .git file pointing to gitTarget (worktree/submodule gitdir pointer).
+	if err := os.WriteFile(filepath.Join(ws, ".git"), []byte("gitdir: "+gitTarget+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", customTmp)
+
+	mgr := newExecManager()
+	defer mgr.stopAll()
+	noLogin := false
+	tryWrite := func(t *testing.T, cfg ExecSandboxConfig, target string) bool {
+		t.Helper()
+		_ = os.Remove(target)
+		res, err := mgr.start(context.Background(), ws, "echo ok > "+target, 15000, 0, ExecStartOptions{
+			Shell:   "/bin/sh",
+			Login:   &noLogin,
+			Sandbox: &cfg,
+		})
+		if err != nil {
+			t.Fatalf("execManager.start: %v", err)
+		}
+		_, statErr := os.Stat(target)
+		_ = os.Remove(target)
+		return res.ExitCode == 0 && statErr == nil
+	}
+
+	t.Run("slash_tmp_allowed_by_default_and_blocked_when_excluded", func(t *testing.T) {
+		tmpTarget := filepath.Join("/tmp", fmt.Sprintf("pig-codex-sb-test-%d.txt", time.Now().UnixNano()))
+		cfgDefault := ExecSandboxConfig{Mode: SandboxWorkspaceWrite, WorkspaceRoot: ws, Workdir: ws}
+		if !tryWrite(t, cfgDefault, tmpTarget) {
+			t.Fatalf("expected /tmp write to succeed by default")
+		}
+		cfgExcluded := ExecSandboxConfig{Mode: SandboxWorkspaceWrite, WorkspaceRoot: ws, Workdir: ws, ExcludeSlashTmp: true}
+		if tryWrite(t, cfgExcluded, tmpTarget) {
+			t.Fatalf("expected /tmp write to fail when ExcludeSlashTmp=true")
+		}
+	})
+
+	t.Run("tmpdir_env_allowed_by_default_and_blocked_when_excluded", func(t *testing.T) {
+		target := filepath.Join(customTmp, "probe.txt")
+		cfgDefault := ExecSandboxConfig{Mode: SandboxWorkspaceWrite, WorkspaceRoot: ws, Workdir: ws}
+		if !tryWrite(t, cfgDefault, target) {
+			t.Fatalf("expected $TMPDIR write to succeed by default")
+		}
+		cfgExcluded := ExecSandboxConfig{Mode: SandboxWorkspaceWrite, WorkspaceRoot: ws, Workdir: ws, ExcludeTmpdirEnvVar: true}
+		if tryWrite(t, cfgExcluded, target) {
+			t.Fatalf("expected $TMPDIR write to fail when ExcludeTmpdirEnvVar=true")
+		}
+	})
+
+	t.Run("configured_writable_roots_allowed", func(t *testing.T) {
+		target := filepath.Join(extraRoot, "allowed.txt")
+		cfgWithout := ExecSandboxConfig{Mode: SandboxWorkspaceWrite, WorkspaceRoot: ws, Workdir: ws}
+		if tryWrite(t, cfgWithout, target) {
+			t.Fatalf("expected write to unconfigured root to fail")
+		}
+		cfgWith := ExecSandboxConfig{Mode: SandboxWorkspaceWrite, WorkspaceRoot: ws, Workdir: ws, WritableRoots: []string{extraRoot}}
+		if !tryWrite(t, cfgWith, target) {
+			t.Fatalf("expected write to configured writable_root to succeed")
+		}
+	})
+
+	t.Run("read_only_subpaths_and_gitdir_pointer_blocked_inside_writable_roots", func(t *testing.T) {
+		cfg := ExecSandboxConfig{
+			Mode:             SandboxWorkspaceWrite,
+			WorkspaceRoot:    ws,
+			Workdir:          ws,
+			WritableRoots:    []string{extraRoot},
+			ReadOnlySubpaths: []string{roSub},
+		}
+		if tryWrite(t, cfg, filepath.Join(roSub, "blocked.txt")) {
+			t.Fatalf("expected write inside explicit ReadOnlySubpath to fail")
+		}
+		if tryWrite(t, cfg, filepath.Join(gitTarget, "pwn")) {
+			t.Fatalf("expected write inside .git gitdir pointer target to fail")
+		}
+		if tryWrite(t, cfg, filepath.Join(extraRoot, ".codex", "config.toml")) {
+			t.Fatalf("expected write inside extra writable root's .codex to fail")
+		}
+	})
+
+	t.Run("config_toml_parses_sandbox_workspace_write", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		codexDir := filepath.Join(tmpHome, ".codex")
+		if err := os.MkdirAll(codexDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		toml := "[sandbox_workspace_write]\n" +
+			"writable_roots = [\"" + extraRoot + "\"]\n" +
+			"network_access = true\n" +
+			"exclude_tmpdir_env_var = true\n" +
+			"exclude_slash_tmp = true\n"
+		if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(toml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg := DefaultConfig()
+		applyTOMLLayer(&cfg, "user", filepath.Join(codexDir, "config.toml"))
+		if !cfg.SandboxWorkspaceWrite.NetworkAccess ||
+			!cfg.SandboxWorkspaceWrite.ExcludeTmpdirEnvVar ||
+			!cfg.SandboxWorkspaceWrite.ExcludeSlashTmp ||
+			len(cfg.SandboxWorkspaceWrite.WritableRoots) != 1 ||
+			cfg.SandboxWorkspaceWrite.WritableRoots[0] != extraRoot {
+			t.Fatalf("unexpected parsed SandboxWorkspaceWrite: %+v", cfg.SandboxWorkspaceWrite)
 		}
 	})
 }

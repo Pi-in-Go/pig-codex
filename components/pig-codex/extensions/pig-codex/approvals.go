@@ -580,19 +580,34 @@ func BuildExecApprovalTitle(cmd, reason string) string {
 }
 
 // BuildPatchApprovalTitle formats the upstream Codex patch approval prompt header
-// ("Would you like to make the following edits?" + Description + Destination).
-func BuildPatchApprovalTitle(destination, reason string) string {
+// matching codex-rs/tui/src/bottom_pane/apply_patch_header.rs:11-73
+// ("Would you like to make the following edits?" + Description + Destination(s)).
+func BuildPatchApprovalTitle(destinations []string, reason string) string {
 	var parts []string
 	parts = append(parts, "Would you like to make the following edits?")
-	parts = append(parts, "Description: Apply proposed file edits")
-	if d := strings.TrimSpace(destination); d != "" {
-		if strings.HasPrefix(d, "Destination:") {
-			parts = append(parts, d)
-		} else {
+	desc := "Apply proposed file edits"
+	if r := strings.TrimSpace(reason); r != "" && !strings.Contains(strings.ToLower(r), "requires") {
+		desc = r
+	}
+	parts = append(parts, "Description: "+desc)
+	seen := map[string]bool{}
+	var clean []string
+	for _, d := range destinations {
+		d = strings.TrimSpace(d)
+		d = strings.TrimPrefix(d, "Destination:")
+		d = strings.TrimSpace(d)
+		if d != "" && !seen[d] {
+			seen[d] = true
+			clean = append(clean, d)
+		}
+	}
+	slices.Sort(clean)
+	if len(clean) == 0 {
+		parts = append(parts, "Destination: unavailable")
+	} else {
+		for _, d := range clean {
 			parts = append(parts, "Destination: "+d)
 		}
-	} else if r := strings.TrimSpace(reason); r != "" {
-		parts = append(parts, "Reason: "+r)
 	}
 	return strings.Join(parts, "\n")
 }
@@ -681,11 +696,15 @@ func (s *codexRuntime) promptPatchApproval(ctx sdk.Context, root, toolCallID, pa
 		kindByLabel[o.label] = o.kind
 	}
 
-	dest := strings.TrimSpace(ctx.Cwd())
-	if dest == "" {
-		dest = detail
+	dests := targetPaths
+	if len(dests) == 0 {
+		if d := strings.TrimSpace(detail); d != "" && filepath.IsAbs(d) {
+			dests = []string{d}
+		} else if cwd := strings.TrimSpace(ctx.Cwd()); cwd != "" {
+			dests = []string{cwd}
+		}
 	}
-	title := BuildPatchApprovalTitle(dest, reason)
+	title := BuildPatchApprovalTitle(dests, reason)
 	choice, ok, err := ctx.SelectWithOptions(title, options, sdk.DialogOptions{BlockedKind: "permission"})
 	if err != nil {
 		return true, fmt.Sprintf("approval dialog failed: %v", err)

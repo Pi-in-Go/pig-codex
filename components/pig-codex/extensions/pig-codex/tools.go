@@ -498,14 +498,22 @@ func (s *codexRuntime) execCommandTool(ctx sdk.Context, params map[string]any) (
 	yieldMs, _ := intParam(params, "yield_time_ms")
 	maxTokens, _ := intParam(params, "max_output_tokens")
 	ttyFlag, _ := params["tty"].(bool)
+	s.mu.RLock()
+	wwCfg := s.cfg.SandboxWorkspaceWrite
+	s.mu.RUnlock()
 	bypassSandbox := sb == SandboxDangerFullAccess || sandboxPerms == "require_escalated"
-	netAccess := sb == SandboxDangerFullAccess || (s.approvals != nil && s.approvals.hasGrantedPermission("network:enabled"))
+	netAccess := sb == SandboxDangerFullAccess ||
+		(sb == SandboxWorkspaceWrite && wwCfg.NetworkAccess) ||
+		(s.approvals != nil && s.approvals.hasGrantedPermission("network:enabled"))
 	sbCfg := &ExecSandboxConfig{
-		Mode:          sb,
-		WorkspaceRoot: root,
-		Workdir:       workdir,
-		NetworkAccess: netAccess,
-		Bypass:        bypassSandbox,
+		Mode:                sb,
+		WorkspaceRoot:       root,
+		Workdir:             workdir,
+		WritableRoots:       wwCfg.WritableRoots,
+		ExcludeTmpdirEnvVar: wwCfg.ExcludeTmpdirEnvVar,
+		ExcludeSlashTmp:     wwCfg.ExcludeSlashTmp,
+		NetworkAccess:       netAccess,
+		Bypass:              bypassSandbox,
 	}
 	startOpts := ExecStartOptions{
 		Shell:   stringParam(params, "shell"),

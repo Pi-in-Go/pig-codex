@@ -62,6 +62,15 @@ type ProfileConfig struct {
 	Statusline     []string        `json:"statusline,omitempty"`
 }
 
+// SandboxWorkspaceWriteConfig mirrors OpenAI Codex's [sandbox_workspace_write] table
+// (codex-rs/core/src/config/permissions.rs:381-387, protocol/src/protocol.rs:1299-1320).
+type SandboxWorkspaceWriteConfig struct {
+	WritableRoots       []string `json:"writable_roots,omitempty"`
+	NetworkAccess       bool     `json:"network_access,omitempty"`
+	ExcludeTmpdirEnvVar bool     `json:"exclude_tmpdir_env_var,omitempty"`
+	ExcludeSlashTmp     bool     `json:"exclude_slash_tmp,omitempty"`
+}
+
 // ConfigLayer captures one loaded configuration source and its provenance.
 type ConfigLayer struct {
 	Name      string         `json:"name"`
@@ -77,29 +86,30 @@ const DefaultProjectDocMaxBytes = 32768
 
 // CodexConfig holds the merged configuration across Codex drop-in and Pig-owned layers.
 type CodexConfig struct {
-	Model                       string                     `json:"model"`
-	Effort                      ReasoningEffort            `json:"effort"`
-	ApprovalPolicy              ApprovalPolicy             `json:"approval_policy"`
-	SandboxMode                 SandboxMode                `json:"sandbox_mode"`
-	Profile                     string                     `json:"profile"`
-	Statusline                  []string                   `json:"statusline"`
-	CodexHome                   string                     `json:"codex_home"`
-	PigConfigPath               string                     `json:"pig_config_path"`
-	ProjectDocMaxBytes          int                        `json:"project_doc_max_bytes"`
-	ProjectDocFallbackFilenames []string                   `json:"project_doc_fallback_filenames,omitempty"`
-	ProjectRootMarkers          []string                   `json:"project_root_markers,omitempty"`
-	ProjectRootMarkersSet       bool                       `json:"-"`
-	Instructions                string                     `json:"instructions,omitempty"`
-	DeveloperInstructions       string                     `json:"developer_instructions,omitempty"`
-	ModelInstructionsFile       string                     `json:"model_instructions_file,omitempty"`
-	CompactPrompt               string                     `json:"compact_prompt,omitempty"`
-	Profiles                    map[string]ProfileConfig   `json:"profiles,omitempty"`
-	MCPServers                  map[string]MCPServerConfig `json:"mcp_servers,omitempty"`
-	AgentsFiles                 []string                   `json:"agents_files,omitempty"`
-	Layers                      []ConfigLayer              `json:"layers,omitempty"`
-	ModelExplicit               bool                       `json:"-"`
-	EffortExplicit              bool                       `json:"-"`
-	Warnings                    []string                   `json:"warnings,omitempty"`
+	Model                       string                      `json:"model"`
+	Effort                      ReasoningEffort             `json:"effort"`
+	ApprovalPolicy              ApprovalPolicy              `json:"approval_policy"`
+	SandboxMode                 SandboxMode                 `json:"sandbox_mode"`
+	SandboxWorkspaceWrite       SandboxWorkspaceWriteConfig `json:"sandbox_workspace_write,omitempty"`
+	Profile                     string                      `json:"profile"`
+	Statusline                  []string                    `json:"statusline"`
+	CodexHome                   string                      `json:"codex_home"`
+	PigConfigPath               string                      `json:"pig_config_path"`
+	ProjectDocMaxBytes          int                         `json:"project_doc_max_bytes"`
+	ProjectDocFallbackFilenames []string                    `json:"project_doc_fallback_filenames,omitempty"`
+	ProjectRootMarkers          []string                    `json:"project_root_markers,omitempty"`
+	ProjectRootMarkersSet       bool                        `json:"-"`
+	Instructions                string                      `json:"instructions,omitempty"`
+	DeveloperInstructions       string                      `json:"developer_instructions,omitempty"`
+	ModelInstructionsFile       string                      `json:"model_instructions_file,omitempty"`
+	CompactPrompt               string                      `json:"compact_prompt,omitempty"`
+	Profiles                    map[string]ProfileConfig    `json:"profiles,omitempty"`
+	MCPServers                  map[string]MCPServerConfig  `json:"mcp_servers,omitempty"`
+	AgentsFiles                 []string                    `json:"agents_files,omitempty"`
+	Layers                      []ConfigLayer               `json:"layers,omitempty"`
+	ModelExplicit               bool                        `json:"-"`
+	EffortExplicit              bool                        `json:"-"`
+	Warnings                    []string                    `json:"warnings,omitempty"`
 }
 
 // PigConfigFile is the Pig-owned persistent override file (never ~/.codex/config.toml).
@@ -504,6 +514,22 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string) {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: invalid sandbox_mode %q", path, v))
 		}
 	}
+	if roots, ok := doc.stringSliceVal("sandbox_workspace_write.writable_roots"); ok {
+		cfg.SandboxWorkspaceWrite.WritableRoots = slices.Clone(roots)
+		layer.Overrides["sandbox_workspace_write.writable_roots"] = roots
+	}
+	if v, ok := doc.boolVal("sandbox_workspace_write.network_access"); ok {
+		cfg.SandboxWorkspaceWrite.NetworkAccess = v
+		layer.Overrides["sandbox_workspace_write.network_access"] = v
+	}
+	if v, ok := doc.boolVal("sandbox_workspace_write.exclude_tmpdir_env_var"); ok {
+		cfg.SandboxWorkspaceWrite.ExcludeTmpdirEnvVar = v
+		layer.Overrides["sandbox_workspace_write.exclude_tmpdir_env_var"] = v
+	}
+	if v, ok := doc.boolVal("sandbox_workspace_write.exclude_slash_tmp"); ok {
+		cfg.SandboxWorkspaceWrite.ExcludeSlashTmp = v
+		layer.Overrides["sandbox_workspace_write.exclude_slash_tmp"] = v
+	}
 	if v, ok := doc.stringVal("profile"); ok && v != "" {
 		cfg.Profile = v
 		layer.Overrides["profile"] = v
@@ -835,6 +861,14 @@ func (d *tomlDoc) intVal(key string) (int64, bool) {
 	}
 	n, ok := v.(int64)
 	return n, ok
+}
+func (d *tomlDoc) boolVal(key string) (bool, bool) {
+	v, ok := d.values[key]
+	if !ok {
+		return false, false
+	}
+	b, ok := v.(bool)
+	return b, ok
 }
 
 func (d *tomlDoc) subtables(prefix string) map[string]map[string]any {

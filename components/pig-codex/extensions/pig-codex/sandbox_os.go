@@ -125,10 +125,14 @@ func SandboxDisplayLabel(sandbox SandboxMode, policy ApprovalPolicy) string {
 
 // ExecSandboxConfig configures OS-level process containment for a single shell invocation.
 type ExecSandboxConfig struct {
-	Mode          SandboxMode
-	WorkspaceRoot string
-	Workdir       string
-	NetworkAccess bool
+	Mode                SandboxMode
+	WorkspaceRoot       string
+	Workdir             string
+	WritableRoots       []string
+	ReadOnlySubpaths    []string
+	ExcludeTmpdirEnvVar bool
+	ExcludeSlashTmp     bool
+	NetworkAccess       bool
 	// Bypass disables OS sandboxing for this invocation (used ONLY when
 	// Mode == SandboxDangerFullAccess or after explicit user escalation approval).
 	Bypass bool
@@ -158,7 +162,7 @@ func BuildSeatbeltArgs(cfg ExecSandboxConfig, innerCmd []string) ([]string, erro
 	sections = append(sections, "; allow read-only file operations\n(allow file-read*)")
 
 	if cfg.Mode == SandboxWorkspaceWrite {
-		roots := workspaceWritableRoots(cfg.WorkspaceRoot, cfg.Workdir)
+		roots := workspaceWritableRootsFromConfig(cfg)
 		writePolicy, writeParams := buildSeatbeltWritePolicy(roots)
 		if writePolicy != "" {
 			sections = append(sections, writePolicy)
@@ -596,9 +600,29 @@ func normalizeSandboxPath(p string) string {
 }
 
 func workspaceWritableRoots(workspaceRoot, workdir string) []writableRootSpec {
+	return workspaceWritableRootsFromConfig(ExecSandboxConfig{
+		Mode:          SandboxWorkspaceWrite,
+		WorkspaceRoot: workspaceRoot,
+		Workdir:       workdir,
+	})
+}
+
+// workspaceWritableRootsFromConfig computes the writable roots and read-only
+// subpaths for workspace-write mode, matching codex-rs/protocol/src/protocol.rs:1444-1532,
+// codex-rs/protocol/src/permissions.rs:2350-2393, and seatbelt_scratch.rs:15-80.
+func workspaceWritableRootsFromConfig(cfg ExecSandboxConfig) []writableRootSpec {
 	seen := map[string]bool{}
 	var specs []writableRootSpec
-	var workspaceExcluded []string
+	var allExcluded []string
+
+	var extraRO []string
+	for _, raw := range cfg.ReadOnlySubpaths {
+		if norm := normalizeSandboxPath(raw); norm != "" {
+			extraRO = append(extraRO, norm)
+			allExcluded = append(allExcluded, norm)
+		}
+	}
+
 	addRoot := func(raw string, protectMetadata bool) {
 		norm := normalizeSandboxPath(raw)
 		if norm == "" || seen[norm] {
@@ -611,22 +635,44 @@ func workspaceWritableRoots(workspaceRoot, workdir string) []writableRootSpec {
 			for _, name := range protectedMetadataNames {
 				sub := filepath.Join(norm, name)
 				spec.ExcludedSubpaths = append(spec.ExcludedSubpaths, sub)
-				workspaceExcluded = append(workspaceExcluded, sub)
+				allExcluded = append(allExcluded, sub)
+			}
+			// Also resolve .git file pointer (gitdir: ...) for worktrees/submodules
+			// (protocol/src/permissions.rs:2363-2368).
+			if gitdir := resolveGitdirFromDotGitFile(filepath.Join(norm, ".git")); gitdir != "" {
+				spec.ExcludedSubpaths = append(spec.ExcludedSubpaths, gitdir)
+				allExcluded = append(allExcluded, gitdir)
+			}
+		}
+		for _, ro := range extraRO {
+			if ro == norm || strings.HasPrefix(ro, norm+string(filepath.Separator)) {
+				spec.ExcludedSubpaths = append(spec.ExcludedSubpaths, ro)
 			}
 		}
 		specs = append(specs, spec)
 	}
 
-	if workspaceRoot != "" {
-		addRoot(workspaceRoot, true)
+	if cfg.WorkspaceRoot != "" {
+		addRoot(cfg.WorkspaceRoot, true)
 	}
-	if workdir != "" && normalizeSandboxPath(workdir) != normalizeSandboxPath(workspaceRoot) {
-		addRoot(workdir, true)
+	if cfg.Workdir != "" && normalizeSandboxPath(cfg.Workdir) != normalizeSandboxPath(cfg.WorkspaceRoot) {
+		addRoot(cfg.Workdir, true)
+	}
+	for _, extra := range cfg.WritableRoots {
+		raw := strings.TrimSpace(extra)
+		if raw == "" {
+			continue
+		}
+		if !filepath.IsAbs(raw) && cfg.WorkspaceRoot != "" {
+			raw = filepath.Join(cfg.WorkspaceRoot, raw)
+		}
+		addRoot(raw, true)
 	}
 
-	// Temporary directories (matching upstream seatbelt_scratch.rs:38 and TMPDIR).
-	// Also propagate workspace protected exclusions (.git, .codex, etc.) onto any
-	// broader scratch root that contains the workspace (matching seatbelt_scratch.rs:27-35).
+	// Temporary directories: /tmp (unless ExcludeSlashTmp) and $TMPDIR (unless
+	// ExcludeTmpdirEnvVar), matching protocol/src/protocol.rs:1475-1510.
+	// Propagate protected exclusions onto any broader scratch root that contains
+	// a workspace/configured root (matching seatbelt_scratch.rs:27-35).
 	addScratch := func(raw string) {
 		norm := normalizeSandboxPath(raw)
 		if norm == "" || seen[norm] {
@@ -634,24 +680,49 @@ func workspaceWritableRoots(workspaceRoot, workdir string) []writableRootSpec {
 		}
 		seen[norm] = true
 		spec := writableRootSpec{Root: norm}
-		for _, ex := range workspaceExcluded {
+		for _, ex := range allExcluded {
 			if strings.HasPrefix(ex, norm+string(filepath.Separator)) || ex == norm {
 				spec.ExcludedSubpaths = append(spec.ExcludedSubpaths, ex)
 			}
 		}
 		specs = append(specs, spec)
 	}
-	if runtime.GOOS == "darwin" {
-		addScratch("/private/tmp")
-		addScratch("/private/var/tmp")
-	} else {
-		addScratch("/tmp")
-		addScratch("/var/tmp")
+	if !cfg.ExcludeSlashTmp {
+		if runtime.GOOS == "darwin" {
+			addScratch("/private/tmp")
+		} else {
+			addScratch("/tmp")
+		}
 	}
-	if tmp := strings.TrimSpace(os.TempDir()); tmp != "" {
-		addScratch(tmp)
+	if !cfg.ExcludeTmpdirEnvVar {
+		if tmp := strings.TrimSpace(os.Getenv("TMPDIR")); tmp != "" {
+			addScratch(tmp)
+		}
 	}
 	return specs
+}
+
+func resolveGitdirFromDotGitFile(dotGitPath string) string {
+	info, err := os.Stat(dotGitPath)
+	if err != nil || info.IsDir() {
+		return ""
+	}
+	raw, err := os.ReadFile(dotGitPath)
+	if err != nil {
+		return ""
+	}
+	line := strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
+	if !strings.HasPrefix(strings.ToLower(line), "gitdir:") {
+		return ""
+	}
+	target := strings.TrimSpace(line[len("gitdir:"):])
+	if target == "" {
+		return ""
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(dotGitPath), target)
+	}
+	return normalizeSandboxPath(target)
 }
 
 func seatbeltProtectedMetadataRegex(root, name string) string {
@@ -739,8 +810,7 @@ func BuildBwrapCommand(cfg ExecSandboxConfig, innerCmd []string) (*BwrapCommandS
 		},
 	}
 	if cfg.Mode == SandboxWorkspaceWrite {
-		roots := workspaceWritableRoots(cfg.WorkspaceRoot, cfg.Workdir)
-		// Bind writable roots first, then re-apply read-only binds/masks on
+		roots := workspaceWritableRootsFromConfig(cfg)
 		// protected subpaths.
 		var (
 			allowedWritePaths []string

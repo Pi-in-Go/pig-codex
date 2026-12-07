@@ -874,7 +874,7 @@ func TestExtensionLifecycleToolsAndSlashCommands(t *testing.T) {
 	}
 
 	h.sendRequest("cmd-debug", map[string]any{"method": "command", "tool": "debug-config", "args": ""})
-	if !strings.Contains(h.lastOutput(), "PiG-Codex Resolved Config") {
+	if !strings.Contains(h.lastOutput(), "Config layer stack (lowest precedence first):") {
 		t.Fatalf("unexpected /debug-config output: %q", h.lastOutput())
 	}
 

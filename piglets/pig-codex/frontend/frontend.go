@@ -184,27 +184,28 @@ type codexSession struct {
 	overlayOrder      []string
 	activeOverlays    map[string]struct{}
 
-	scrollOffset  int // 0 = pinned to bottom; >0 = scrolled up by N visual lines
-	expandTools   bool
-	planCollapsed bool
-	shortcutsOpen bool
-	warningsOpen  bool
-	agentsOpen    bool
-	ccSelected    int
-	ccScroll      int
-	ccFilter      ccFilter
-	ccGroupBy     ccGroupBy
-	ccHelpOpen    bool
-	ctrlXPrefix   bool
-	warningIndex  int
-	spinnerTick   int
-	workingSince  time.Time
-	stopCh        chan struct{}
-	stopOnce      sync.Once
-	spinStopCh    chan struct{}
-	spinRunning   bool
-	lastPaint     string
-	inputStarted  bool
+	scrollOffset         int // 0 = pinned to bottom; >0 = scrolled up by N visual lines
+	expandTools          bool
+	patchDetailsExpanded bool
+	planCollapsed        bool
+	shortcutsOpen        bool
+	warningsOpen         bool
+	agentsOpen           bool
+	ccSelected           int
+	ccScroll             int
+	ccFilter             ccFilter
+	ccGroupBy            ccGroupBy
+	ccHelpOpen           bool
+	ctrlXPrefix          bool
+	warningIndex         int
+	spinnerTick          int
+	workingSince         time.Time
+	stopCh               chan struct{}
+	stopOnce             sync.Once
+	spinStopCh           chan struct{}
+	spinRunning          bool
+	lastPaint            string
+	inputStarted         bool
 }
 
 var (
@@ -565,8 +566,8 @@ func (s *codexSession) HandleInput(data string) bool {
 			return false
 		}
 
-		// Handle SGR mouse wheel scrolling (\x1b[<btn;x;yM or m).
-		if s.handleMouseWheelLocked(data) {
+		// Handle SGR mouse wheel scrolling and "+ Show details" disclosure click.
+		if s.handleMouseLocked(data) {
 			return true
 		}
 
@@ -855,7 +856,7 @@ func (s *codexSession) activeWarningsLocked() []string {
 	return out
 }
 
-func (s *codexSession) handleMouseWheelLocked(data string) bool {
+func (s *codexSession) handleMouseLocked(data string) bool {
 	if !strings.HasPrefix(data, "\x1b[<") {
 		return false
 	}
@@ -863,6 +864,7 @@ func (s *codexSession) handleMouseWheelLocked(data string) bool {
 	if end < 0 {
 		return false
 	}
+	release := data[3+end] == 'm'
 	body := data[3 : 3+end]
 	parts := strings.Split(body, ";")
 	if len(parts) != 3 {
@@ -884,6 +886,29 @@ func (s *codexSession) handleMouseWheelLocked(data string) bool {
 			s.paintLocked()
 		}
 		return true
+	}
+	// Left-click release on a "+ Show details" / "− Hide details" disclosure row
+	// toggles inline patch detail expansion (codex-rs/tui/src/transcript_view/layout.rs:41-57).
+	if !release && (btn&0x43) == 0 {
+		if s.hasRunningPatchCardLocked() {
+			s.patchDetailsExpanded = !s.patchDetailsExpanded
+			s.paintLocked()
+			return true
+		}
+	}
+	return false
+}
+
+func (s *codexSession) hasRunningPatchCardLocked() bool {
+	for _, n := range s.nodes[fe.RegionMain] {
+		if tc, ok := n.Node.(fe.ToolCard); ok && (tc.Status == fe.ToolRunning || tc.Status == fe.ToolPending) {
+			name := strings.ToLower(strings.TrimSpace(tc.Name))
+			if name == "apply_patch" || name == "patch" {
+				if extractPatchTextFromArgs(tc.Arguments) != "" {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }

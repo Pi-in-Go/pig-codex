@@ -469,10 +469,9 @@ func (s *codexSession) renderCommandCenterLocked(width, rows int) []string {
 	// Bottom footer row.
 	if rows >= 4 {
 		footerText := "  ? help · esc back · ↑/↓ move · enter open"
-		footerTrunc := tui.TruncateToWidth(footerText, width, "…", false)
+		footerTrunc := tui.TruncateToWidth(footerText, max(1, width-2), "…", false)
 		out[rows-1] = clampLineWidth(s.style(ansiDim+pal.fgMuted, footerTrunc), width)
 	}
-
 	return out
 }
 
@@ -545,14 +544,14 @@ func (s *codexSession) renderCommandCenterSessionRowsLocked(sess SessionSummary,
 	truncStatus := tui.TruncateToWidth(statusLabel, statusBudget, "…", false)
 
 	if selected {
-		line1Plain := " " + selGlyph + " " + dot + " " + truncTitle
-		line2Plain := "     " + truncStatus
+		line1Plain := "  " + selGlyph + " " + dot + " " + truncTitle
+		line2Plain := "      " + truncStatus
 		return s.renderCommandCenterSelectedRow(line1Plain, width, pal),
 			s.renderCommandCenterSelectedRow(line2Plain, width, pal)
 	}
 
-	line1 := " " + selGlyph + " " + s.style(dotStyle, dot) + " " + s.style(pal.fgPrimary, truncTitle)
-	line2 := "     " + s.style(ansiDim+pal.fgMuted, truncStatus)
+	line1 := "  " + selGlyph + " " + s.style(dotStyle, dot) + " " + s.style(pal.fgPrimary, truncTitle)
+	line2 := "      " + s.style(ansiDim+pal.fgMuted, truncStatus)
 	return line1, line2
 }
 

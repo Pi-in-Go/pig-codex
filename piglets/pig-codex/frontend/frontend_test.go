@@ -709,7 +709,7 @@ func TestShortcutsDrawerToggleAndFlatShadedComposer(t *testing.T) {
 	openLines, _, _, _ := cs.renderFrameLocked(90, 28)
 	cs.mu.Unlock()
 	openPlain := tui.StripTerminalSequences(strings.Join(openLines, "\n"))
-	if !strings.Contains(openPlain, "Shortcuts") || !strings.Contains(openPlain, "Shift+Tab") {
+	if !strings.Contains(openPlain, "Keyboard shortcuts") || !strings.Contains(openPlain, "Change mode") {
 		t.Fatalf("expected shortcuts drawer visible, got:\n%s", openPlain)
 	}
 
@@ -720,7 +720,7 @@ func TestShortcutsDrawerToggleAndFlatShadedComposer(t *testing.T) {
 	cs.mu.Lock()
 	closedLines, _, _, _ := cs.renderFrameLocked(90, 28)
 	cs.mu.Unlock()
-	if strings.Contains(tui.StripTerminalSequences(strings.Join(closedLines, "\n")), "Shortcuts") {
+	if strings.Contains(tui.StripTerminalSequences(strings.Join(closedLines, "\n")), "Keyboard shortcuts") {
 		t.Fatalf("expected shortcuts drawer closed after Esc")
 	}
 

@@ -248,7 +248,7 @@ func (s *codexRuntime) cmdTheme(ctx sdk.Context, args string) error {
 		if !ctx.HasUI() {
 			return sendCommandOutput(ctx, "Available themes: "+strings.Join(names, ", "))
 		}
-		choice, ok, err := ctx.Select("Choose a syntax highlighting theme", names)
+		choice, ok, err := ctx.Select("Select Syntax Theme\nMove up/down to live preview themes", names)
 		if err != nil {
 			return sendCommandOutput(ctx, fmt.Sprintf("Failed to open theme picker: %v", err))
 		}
