@@ -309,8 +309,7 @@ func classifyDangerousArgv(argv []string, depth int) (bool, string) {
 		if rmArgsIncludeForce(args) {
 			return true, "forced rm command detected"
 		}
-	case "sudo":
-		// Skip sudo flags before checking wrapped command.
+	case "sudo", "doas":
 		idx := 0
 		for idx < len(args) && strings.HasPrefix(args[idx], "-") {
 			if args[idx] == "--" {
@@ -324,7 +323,7 @@ func classifyDangerousArgv(argv []string, depth int) (bool, string) {
 			idx++
 		}
 		return classifyDangerousArgv(args[idx:], depth+1)
-	case "command", "builtin", "exec":
+	case "command", "builtin", "exec", "nohup", "time", "chronic", "busybox":
 		idx := 0
 		for idx < len(args) && strings.HasPrefix(args[idx], "-") {
 			if args[idx] == "--" {
@@ -334,6 +333,108 @@ func classifyDangerousArgv(argv []string, depth int) (bool, string) {
 			idx++
 		}
 		return classifyDangerousArgv(args[idx:], depth+1)
+	case "nice":
+		idx := 0
+		for idx < len(args) && strings.HasPrefix(args[idx], "-") {
+			if args[idx] == "--" {
+				idx++
+				break
+			}
+			if args[idx] == "-n" || args[idx] == "--adjustment" {
+				idx += 2
+				continue
+			}
+			idx++
+		}
+		return classifyDangerousArgv(args[idx:], depth+1)
+	case "timeout":
+		idx := 0
+		for idx < len(args) && strings.HasPrefix(args[idx], "-") {
+			if args[idx] == "--" {
+				idx++
+				break
+			}
+			if args[idx] == "-k" || args[idx] == "-s" || args[idx] == "--kill-after" || args[idx] == "--signal" {
+				idx += 2
+				continue
+			}
+			idx++
+		}
+		if idx < len(args) {
+			idx++
+		}
+		return classifyDangerousArgv(args[idx:], depth+1)
+	case "watch":
+		idx := 0
+		for idx < len(args) && strings.HasPrefix(args[idx], "-") {
+			if args[idx] == "--" {
+				idx++
+				break
+			}
+			if args[idx] == "-n" || args[idx] == "--interval" {
+				idx += 2
+				continue
+			}
+			idx++
+		}
+		if idx < len(args) {
+			if len(args[idx:]) == 1 {
+				return isDangerousScriptWithDepth(args[idx], depth+1)
+			}
+			return classifyDangerousArgv(args[idx:], depth+1)
+		}
+	case "stdbuf":
+		idx := 0
+		for idx < len(args) && strings.HasPrefix(args[idx], "-") {
+			if args[idx] == "--" {
+				idx++
+				break
+			}
+			if args[idx] == "-i" || args[idx] == "-o" || args[idx] == "-e" || args[idx] == "--input" || args[idx] == "--output" || args[idx] == "--error" {
+				idx += 2
+				continue
+			}
+			idx++
+		}
+		return classifyDangerousArgv(args[idx:], depth+1)
+	case "ionice":
+		idx := 0
+		for idx < len(args) && strings.HasPrefix(args[idx], "-") {
+			if args[idx] == "--" {
+				idx++
+				break
+			}
+			if args[idx] == "-c" || args[idx] == "-n" || args[idx] == "-p" || args[idx] == "-P" || args[idx] == "-u" {
+				idx += 2
+				continue
+			}
+			idx++
+		}
+		return classifyDangerousArgv(args[idx:], depth+1)
+	case "ssh":
+		idx := 0
+		for idx < len(args) && strings.HasPrefix(args[idx], "-") {
+			if args[idx] == "--" {
+				idx++
+				break
+			}
+			switch args[idx] {
+			case "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w":
+				idx += 2
+				continue
+			}
+			idx++
+		}
+		if idx < len(args) {
+			idx++
+		}
+		if idx < len(args) {
+			return isDangerousScriptWithDepth(strings.Join(args[idx:], " "), depth+1)
+		}
+	case "eval":
+		if len(args) > 0 {
+			return isDangerousScriptWithDepth(strings.Join(args, " "), depth+1)
+		}
 	case "env":
 		idx := 0
 		for idx < len(args) {
@@ -365,10 +466,14 @@ func classifyDangerousArgv(argv []string, depth int) (bool, string) {
 		}
 		return classifyDangerousArgv(args[idx:], depth+1)
 	case "sh", "bash", "zsh", "dash":
-		// Extract script from `-c` / `-lc` / `-ic` and inspect recursively.
 		for i := 0; i < len(args)-1; i++ {
-			if args[i] == "-c" || args[i] == "-lc" || args[i] == "-ic" {
+			if args[i] == "-c" || args[i] == "-lc" || args[i] == "-ic" || args[i] == "<<<" {
 				return isDangerousScriptWithDepth(args[i+1], depth+1)
+			}
+		}
+		for _, a := range args {
+			if strings.HasPrefix(a, "<<<") && len(a) > 3 {
+				return isDangerousScriptWithDepth(a[3:], depth+1)
 			}
 		}
 	case "trap":
@@ -398,8 +503,9 @@ func classifyDangerousArgv(argv []string, depth int) (bool, string) {
 				subArgs := args[subIdx+1:]
 				switch sub {
 				case "push":
+					// Only flag bare --force / -f; --force-with-lease is the safe form.
 					for _, a := range subArgs {
-						if a == "--force" || a == "-f" || a == "--force-with-lease" {
+						if a == "--force" || a == "-f" {
 							return true, "dangerous git push --force detected"
 						}
 					}
@@ -477,17 +583,20 @@ func isDangerousScriptWithDepth(cmd string, depth int) (bool, string) {
 	if hasDevRedir {
 		return true, "dangerous redirection to raw block device detected"
 	}
-	// Check curl/wget piped into a shell (segments[i] is curl/wget and segments[i+1] is sh/bash/zsh/dash).
+	// Check curl/wget piped into a shell (including `| sudo bash`, `| doas sh`, `| env sh`).
 	for i := 0; i+1 < len(segments); i++ {
 		s0 := stripLeadingShellKeywordsAndEnv(segments[i])
-		s1 := stripLeadingShellKeywordsAndEnv(segments[i+1])
-		if len(s0) > 0 && len(s1) > 0 {
+		s1 := unwrapPipeTargetShell(segments[i+1])
+		if len(s0) > 0 && s1 != "" {
 			c0 := strings.ToLower(execBaseName(s0[0]))
-			c1 := strings.ToLower(execBaseName(s1[0]))
-			if (c0 == "curl" || c0 == "wget") && (c1 == "sh" || c1 == "bash" || c1 == "zsh" || c1 == "dash") {
-				return true, fmt.Sprintf("dangerous %s | %s remote execution detected", c0, c1)
+			if c0 == "curl" || c0 == "wget" {
+				return true, fmt.Sprintf("dangerous %s | %s remote execution detected", c0, s1)
 			}
 		}
+	}
+	// Check here-documents fed to a shell (e.g. `bash <<EOF\n...\nEOF`).
+	if ok, reason := checkShellHereDoc(trimmed, depth); ok {
+		return true, reason
 	}
 	for _, seg := range segments {
 		if ok, reason := classifyDangerousArgv(seg, depth); ok {
@@ -495,6 +604,48 @@ func isDangerousScriptWithDepth(cmd string, depth int) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+func unwrapPipeTargetShell(seg []string) string {
+	argv := stripLeadingShellKeywordsAndEnv(seg)
+	for depth := 0; depth < maxDangerousWrapperDepth && len(argv) > 0; depth++ {
+		c := strings.ToLower(execBaseName(argv[0]))
+		switch c {
+		case "sh", "bash", "zsh", "dash":
+			return c
+		case "sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "nice":
+			idx := 1
+			for idx < len(argv) && (strings.HasPrefix(argv[idx], "-") || (c == "env" && strings.Contains(argv[idx], "="))) {
+				idx++
+			}
+			argv = argv[idx:]
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+func checkShellHereDoc(cmd string, depth int) (bool, string) {
+	nl := strings.IndexByte(cmd, '\n')
+	if nl < 0 {
+		return false, ""
+	}
+	firstLine := cmd[:nl]
+	idx := strings.Index(firstLine, "<<")
+	if idx < 0 || (idx+2 < len(firstLine) && firstLine[idx+2] == '<') {
+		return false, ""
+	}
+	before := strings.Fields(firstLine[:idx])
+	if len(before) == 0 {
+		return false, ""
+	}
+	shellName := strings.ToLower(execBaseName(before[len(before)-1]))
+	if shellName != "sh" && shellName != "bash" && shellName != "zsh" && shellName != "dash" {
+		return false, ""
+	}
+	body := cmd[nl+1:]
+	return isDangerousScriptWithDepth(body, depth+1)
 }
 
 // IsDangerousCommand reports whether a shell command matches known destructive
@@ -649,17 +800,31 @@ func EvaluateShellCommand(policy ApprovalPolicy, sandbox SandboxMode, cmd string
 
 	switch policy {
 	case ApprovalNever:
+		if !readOnly && sandbox != SandboxDangerFullAccess && !HasOSSandbox() {
+			return PolicyVerdict{
+				Decision: DecisionDeny,
+				Reason:   fmt.Sprintf("sandbox mode '%s' has no OS sandbox on this host; mutating commands are denied under approval_policy 'never'", sandbox),
+				Mutating: true,
+			}
+		}
 		return PolicyVerdict{Decision: DecisionAllow, Mutating: mutating}
 	case ApprovalOnFailure, ApprovalOnRequest:
 		if readOnly {
 			return PolicyVerdict{Decision: DecisionAllow, Mutating: false}
 		}
-		if sandbox == SandboxWorkspaceWrite || sandbox == SandboxDangerFullAccess {
+		if sandbox == SandboxDangerFullAccess {
 			return PolicyVerdict{Decision: DecisionAllow, Mutating: true}
+		}
+		if sandbox == SandboxWorkspaceWrite && HasOSSandbox() {
+			return PolicyVerdict{Decision: DecisionAllow, Mutating: true}
+		}
+		reason := fmt.Sprintf("mutating command requires approval under '%s'", policy)
+		if sandbox == SandboxWorkspaceWrite && !HasOSSandbox() {
+			reason = "no OS sandbox available on this host; mutating command requires approval"
 		}
 		return PolicyVerdict{
 			Decision: DecisionPrompt,
-			Reason:   fmt.Sprintf("mutating command requires approval under '%s'", policy),
+			Reason:   reason,
 			Mutating: true,
 		}
 	case ApprovalUntrusted:

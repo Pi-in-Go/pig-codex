@@ -575,9 +575,19 @@ func (s *codexRuntime) execCommandTool(ctx sdk.Context, params map[string]any) (
 	yieldMs, _ := intParam(params, "yield_time_ms")
 	maxTokens, _ := intParam(params, "max_output_tokens")
 	ttyFlag, _ := params["tty"].(bool)
+	bypassSandbox := sb == SandboxDangerFullAccess || sandboxPerms == "require_escalated"
+	netAccess := sb == SandboxDangerFullAccess || (s.approvals != nil && s.approvals.hasGrantedPermission("network:enabled"))
+	sbCfg := &ExecSandboxConfig{
+		Mode:          sb,
+		WorkspaceRoot: root,
+		Workdir:       workdir,
+		NetworkAccess: netAccess,
+		Bypass:        bypassSandbox,
+	}
 	startOpts := ExecStartOptions{
-		Shell: stringParam(params, "shell"),
-		TTY:   ttyFlag,
+		Shell:   stringParam(params, "shell"),
+		TTY:     ttyFlag,
+		Sandbox: sbCfg,
 	}
 	if rawLogin, ok := params["login"].(bool); ok {
 		startOpts.Login = &rawLogin
@@ -595,6 +605,22 @@ func (s *codexRuntime) execCommandTool(ctx sdk.Context, params map[string]any) (
 	res, err := s.execMgr.start(runCtx, workdir, cmdStr, yieldMs, maxTokens, startOpts)
 	if err != nil {
 		return sdk.ToolResult{Content: "error running exec_command: " + err.Error(), IsError: true}, nil
+	}
+	// Upstream on-failure escalation path (codex-rs/core/src/tools/orchestrator.rs:367-490):
+	// if a sandboxed command fails with a sandbox denial under approval_policy = on-failure,
+	// prompt the user and retry outside the sandbox if approved.
+	if !bypassSandbox && HasOSSandbox() && pol == ApprovalOnFailure && !res.Running && looksLikeSandboxDenial(res.ExitCode, res.Output) {
+		prefixRule := stringSliceParam(params["prefix_rule"])
+		retryReason := fmt.Sprintf("Command failed inside %s sandbox (exit %d); retry outside sandbox?", sb, res.ExitCode)
+		if blocked, _ := s.promptExecApproval(ctx, execKey, cmdStr, retryReason, prefixRule, params["additional_permissions"] != nil); !blocked {
+			retryOpts := startOpts
+			retryCfg := *sbCfg
+			retryCfg.Bypass = true
+			retryOpts.Sandbox = &retryCfg
+			if retryRes, retryErr := s.execMgr.start(runCtx, workdir, cmdStr, yieldMs, maxTokens, retryOpts); retryErr == nil {
+				res = retryRes
+			}
+		}
 	}
 	s.publishState(ctx)
 	return formatExecToolResult(res), nil

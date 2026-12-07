@@ -51,11 +51,11 @@ type ExecOutputResult struct {
 
 // ExecStartOptions holds optional shell launch parameters for exec_command.
 type ExecStartOptions struct {
-	Shell string
-	Login *bool
-	TTY   bool
+	Shell   string
+	Login   *bool
+	TTY     bool
+	Sandbox *ExecSandboxConfig
 }
-
 type execSession struct {
 	id        int
 	command   string
@@ -240,13 +240,13 @@ func (m *execManager) start(ctx context.Context, workdir, command string, yieldM
 	m.mu.Unlock()
 
 	started := time.Now()
-	var cmd *exec.Cmd
+	var innerArgv []string
 	if runtime.GOOS == "windows" {
 		sh := strings.TrimSpace(opt.Shell)
 		if sh == "" {
-			cmd = exec.Command("cmd.exe", "/C", command)
+			innerArgv = []string{"cmd.exe", "/C", command}
 		} else {
-			cmd = exec.Command(sh, "-Command", command)
+			innerArgv = []string{sh, "-Command", command}
 		}
 	} else {
 		shell := strings.TrimSpace(opt.Shell)
@@ -260,7 +260,17 @@ func (m *execManager) start(ctx context.Context, workdir, command string, yieldM
 		if opt.Login != nil && !*opt.Login {
 			flag = "-c"
 		}
-		cmd = exec.Command(shell, flag, command)
+		innerArgv = []string{shell, flag, command}
+	}
+	var cmd *exec.Cmd
+	if opt.Sandbox != nil {
+		prog, sbArgs, _, sbErr := wrapCommandWithOSSandbox(*opt.Sandbox, innerArgv)
+		if sbErr != nil {
+			return ExecOutputResult{}, fmt.Errorf("prepare sandbox: %w", sbErr)
+		}
+		cmd = exec.Command(prog, sbArgs...)
+	} else {
+		cmd = exec.Command(innerArgv[0], innerArgv[1:]...)
 	}
 	if workdir != "" {
 		cmd.Dir = workdir

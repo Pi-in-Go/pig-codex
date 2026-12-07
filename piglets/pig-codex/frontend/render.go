@@ -632,6 +632,9 @@ func (s *codexSession) renderCodexHeaderCardLocked(cols int) []string {
 	if s.effectiveApprovalLocked() == "never" && s.effectiveSandboxLocked() == "danger-full-access" {
 		yoloLine := "  " + s.style(ansiDim+pal.fgMuted, "permissions: ") + s.style(pal.fgPlan+ansiBold, "YOLO mode")
 		lines = append(lines, tui.TruncateToWidth(yoloLine, cols, "…", false))
+	} else if s.codexState.OSSandbox == "none" && s.codexState.SandboxLabel != "" && s.codexState.SandboxLabel != s.codexState.SandboxMode {
+		warnLine := "  " + s.style(ansiDim+pal.fgMuted, "sandbox: ") + s.style(pal.fgWarning, s.codexState.SandboxLabel)
+		lines = append(lines, tui.TruncateToWidth(warnLine, cols, "…", false))
 	}
 	return lines
 }

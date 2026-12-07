@@ -18,6 +18,13 @@ License, Version 2.0 (see `licenses/Apache-2.0.txt`).
   `codex-rs/prompts/templates/compact/{prompt.md,summary_prefix.md}`,
   `codex-rs/prompts/templates/review/rubric.md`, and
   `codex-rs/core/assets/tools/apply_patch.lark`.
+- `components/pig-codex/extensions/pig-codex/assets/sandbox/*.sbpl` — macOS
+  Seatbelt `.sbpl` policies copied from `openai/codex@b5f14a17b3`:
+  `codex-rs/sandboxing/src/{seatbelt_base_policy.sbpl,seatbelt_network_policy.sbpl,seatbelt_preferences_policy.sbpl,seatbelt_read_only_platform_defaults.sbpl}`.
+- `components/pig-codex/extensions/pig-codex/sandbox_os.go` — macOS Seatbelt
+  and Linux bubblewrap (`bwrap`) policy construction translated from
+  `codex-rs/sandboxing/src/{seatbelt.rs,seatbelt_scratch.rs}` and
+  `codex-rs/linux-sandbox/src/bwrap.rs`.
 - `components/pig-codex/extensions/pig-codex/testdata/upstream/**` — pinned
   upstream prompt and tool-schema reference fixtures derived from the same
   commit.

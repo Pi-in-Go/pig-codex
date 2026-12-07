@@ -76,6 +76,8 @@ type CodexState struct {
 	Effort           string           `json:"effort"`
 	ApprovalPolicy   string           `json:"approvalPolicy"`
 	SandboxMode      string           `json:"sandboxMode"`
+	SandboxLabel     string           `json:"sandboxLabel,omitempty"`
+	OSSandbox        string           `json:"osSandbox,omitempty"`
 	PlanMode         bool             `json:"planMode"`
 	Plan             []PlanStep       `json:"plan"`
 	Profile          string           `json:"profile"`
@@ -619,6 +621,8 @@ func (s *codexRuntime) snapshotState() CodexState {
 		Effort:         string(s.cfg.Effort),
 		ApprovalPolicy: string(s.cfg.ApprovalPolicy),
 		SandboxMode:    string(s.cfg.SandboxMode),
+		SandboxLabel:   SandboxDisplayLabel(s.cfg.SandboxMode, s.cfg.ApprovalPolicy),
+		OSSandbox:      string(DetectOSSandboxBackend()),
 		PlanMode:       s.planMode,
 		Plan:           plan,
 		Profile:        s.cfg.Profile,
@@ -1281,7 +1285,11 @@ func (s *codexRuntime) cmdStatus(ctx sdk.Context) error {
 	}
 
 	b.WriteString("\nConfiguration\n")
-	fmt.Fprintf(&b, "  Permissions:     %s (%s / %s)\n", st.Permissions, st.ApprovalPolicy, st.SandboxMode)
+	sbDisp := st.SandboxLabel
+	if sbDisp == "" {
+		sbDisp = st.SandboxMode
+	}
+	fmt.Fprintf(&b, "  Permissions:     %s (%s / %s)\n", st.Permissions, st.ApprovalPolicy, sbDisp)
 	fmt.Fprintf(&b, "  Agents.md:       %s\n", agentsLabel)
 	if st.Profile != "" {
 		fmt.Fprintf(&b, "  Profile:         %s\n", st.Profile)

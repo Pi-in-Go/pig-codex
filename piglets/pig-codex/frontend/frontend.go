@@ -57,6 +57,8 @@ type CodexState struct {
 	Effort           string           `json:"effort"`
 	ApprovalPolicy   string           `json:"approvalPolicy"`
 	SandboxMode      string           `json:"sandboxMode"`
+	SandboxLabel     string           `json:"sandboxLabel,omitempty"`
+	OSSandbox        string           `json:"osSandbox,omitempty"`
 	PlanMode         bool             `json:"planMode"`
 	Plan             []PlanStep       `json:"plan"`
 	Profile          string           `json:"profile"`

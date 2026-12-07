@@ -1,0 +1,11 @@
+; Copied from OpenAI Codex (https://github.com/openai/codex) commit b5f14a17b37bfe554022d900ba130227377fc5f1
+; Licensed under the Apache License, Version 2.0 (see licenses/Apache-2.0.txt)
+
+; Preferences IPC can expose data outside the filesystem read roots.
+; Include this policy only when filesystem reads are unrestricted.
+(allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
+(allow mach-lookup
+  (global-name "com.apple.cfprefsd.daemon")
+  (global-name "com.apple.cfprefsd.agent")
+  (local-name "com.apple.cfprefsd.agent"))
+(allow user-preference-read)

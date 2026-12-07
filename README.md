@@ -12,6 +12,14 @@ Unofficial Go port of [OpenAI Codex CLI](https://github.com/openai/codex) (`b5f1
 - **Slash Commands**: `/status`, `/diff`, `/plan`, `/approvals`, `/sandbox`, `/model`, `/effort`, `/statusline`, `/debug-config`, `/help`.
 - **Native D91 Codex TUI**: `>_ OpenAI Codex` header card, rounded composer box, live collapsible Plan checklist, Codex statusline, windowed `Selector`/`Settings` with `Confirm`, Kitty keyboard protocol, `NO_COLOR`, and `SIGWINCH` overlay retention.
 
+
+## OS Process Sandboxing
+
+Shell commands launched by `exec_command` are confined by an OS-level process sandbox whenever the host provides one, matching upstream Codex's sandbox modes:
+
+- **macOS (`darwin`)**: `/usr/bin/sandbox-exec` (Seatbelt) using upstream's `.sbpl` policies. `read-only` denies all filesystem writes (except `/dev/null` and PTYs) and disables network access; `workspace-write` allows writes only inside the workspace root and system temp directories (`/private/tmp`, `/private/var/tmp`, `$TMPDIR`) while protecting `.git`, `.agents`, `.codex`, and `.aws` from modification and disabling network access by default; `danger-full-access` runs unsandboxed.
+- **Linux**: `bwrap` (bubblewrap) when on `PATH` (`--ro-bind / /`, `--dev /dev`, `--proc /proc`, `--unshare-user --unshare-pid --unshare-ipc --cap-drop ALL`, `--unshare-net` by default, with `--bind` on the workspace root + temp dirs and `--ro-bind` overlays on `.git`/`.agents`/`.codex`/`.aws` under `workspace-write`).
+- **Windows & Linux without `bwrap`**: no OS process sandbox is available, so `pig-codex` fails closed for shell commands — non-read-only commands prompt for approval under `on-request`/`on-failure` and are denied under `never` (unless `danger-full-access`), and the header and `/status` explicitly display `workspace-write (no OS sandbox: commands ask first)` rather than the bare mode name. `apply_patch` always enforces workspace containment and `read-only` rejection in-process on every OS.
 ## Tern
 
 When run directly in a [Tern](https://stencil.so/tern) pane (`TERM_PROGRAM=tern` with no multiplexer such as `TMUX`, `STY`, `ZELLIJ`, or `HERDR_ENV` in between and Tern's "Native program surfaces" enabled), `pig-codex` draws natively through the Tern Surface Protocol (TSP) via `pig-tern/frontend`. Outside Tern, or if Tern does not answer the hello / closes the surface mid-run, it falls back seamlessly to `pig-codex`'s ANSI TUI.
