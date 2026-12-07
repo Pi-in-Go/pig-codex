@@ -277,9 +277,45 @@ func (s *codexSession) renderFrameLocked(cols, rows int) (lines []string, cursor
 		return out, 0, 0, false
 	}
 
+	// Full-screen Folder access trust onboarding prompt matches upstream
+	// codex-rs/tui/src/onboarding/trust_directory.rs:58-220.
+	if sel, ok := s.activeFolderTrustSelectorLocked(); ok {
+		return s.renderFolderTrustScreenLocked(sel, cols, rows), 0, 0, false
+	}
+
 	// Full-screen Resume Session browser matches upstream codex-rs/tui/src/resume_picker.rs.
 	if sel, ok := s.activeResumeSelectorLocked(); ok {
 		return s.renderResumeBrowserLocked(sel, cols, rows), 0, 0, false
+	}
+
+	// Right-docked Diff side pane matches upstream codex-rs/tui/src/app/sidebar_document/diff.rs
+	// (width ~33% of cols, min 32, max 46, separated by '│' when cols >= 86).
+	if diffSel, ok := s.activeDiffSelectorLocked(); ok && !s.agentsOpen && cols >= commandCenterMinSplitCols {
+		rightW := min(46, max(32, cols/3))
+		leftW := cols - rightW - 1
+		leftLines, _, _, _ := s.renderMainPaneLocked(leftW, rows)
+		rightLines := s.renderDiffSidePaneLocked(diffSel, rightW, rows)
+		pal := s.paletteLocked()
+		divColor := ccDividerDark
+		if !pal.isDark {
+			divColor = ccDividerLight
+		}
+		divider := s.style(divColor, "│")
+		canvas := make([]string, rows)
+		for r := range rows {
+			l := ""
+			if r < len(leftLines) {
+				l = leftLines[r]
+			}
+			l = padRight(clampLineWidth(l, leftW), leftW)
+			rr := ""
+			if r < len(rightLines) {
+				rr = rightLines[r]
+			}
+			rr = clampLineWidth(rr, rightW)
+			canvas[r] = l + ansiReset + divider + rr
+		}
+		return canvas, 0, 0, false
 	}
 
 	var canvas []string
@@ -1644,6 +1680,11 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 			cp := v
 			working = &cp
 		case fe.Selector:
+			// When /diff is rendered as the right-docked side pane (wide viewport),
+			// keep the left pane showing the normal composer + statusline.
+			if isCodexDiffSelector(v) && !s.agentsOpen && cols >= commandCenterMinSplitCols-46 {
+				continue
+			}
 			cp := v
 			selector = &cp
 		case fe.Settings:
@@ -1969,7 +2010,11 @@ func (s *codexSession) renderStructuredAutocompleteLocked(ac *fe.Autocomplete, c
 		}
 	}
 	limit := ac.MaxVisible
-	if limit <= 0 || limit > 8 {
+	if ac.IsSlash {
+		// Upstream Codex displays up to 8 slash command rows
+		// (codex-rs/tui/src/bottom_pane/command_popup.rs:MAX_POPUP_ROWS = 8).
+		limit = 8
+	} else if limit <= 0 || limit > 8 {
 		limit = 8
 	}
 	if limit > maxRows {
@@ -2638,6 +2683,29 @@ func isCodexDiffSelector(sel fe.Selector) bool {
 	return strings.TrimSpace(sel.Title) == "Diff"
 }
 
+func isCodexFolderTrustSelector(sel fe.Selector) bool {
+	t := strings.TrimSpace(sel.Title)
+	return t == "Folder access" || strings.HasPrefix(t, "Folder access\n")
+}
+
+func (s *codexSession) activeDiffSelectorLocked() (fe.Selector, bool) {
+	for _, n := range s.nodes[fe.RegionDock] {
+		if sel, ok := n.Node.(fe.Selector); ok && isCodexDiffSelector(sel) {
+			return sel, true
+		}
+	}
+	return fe.Selector{}, false
+}
+
+func (s *codexSession) activeFolderTrustSelectorLocked() (fe.Selector, bool) {
+	for _, n := range s.nodes[fe.RegionDock] {
+		if sel, ok := n.Node.(fe.Selector); ok && isCodexFolderTrustSelector(sel) {
+			return sel, true
+		}
+	}
+	return fe.Selector{}, false
+}
+
 func isCodexPluginsSelector(sel fe.Selector) bool {
 	t := strings.TrimSpace(sel.Title)
 	return t == "Plugins" || strings.HasPrefix(t, "Plugins\n")
@@ -2844,8 +2912,43 @@ func (s *codexSession) renderStatuslineSelectorLocked(sel fe.Selector, cols, max
 	return out
 }
 
-// renderDiffSelectorLocked renders Codex's /diff panel
-// (codex-rs/tui/src/app/diff_view.rs).
+// renderDiffSidePaneLocked renders Codex's right-docked /diff sidebar pane
+// (codex-rs/tui/src/app/sidebar_document/diff.rs).
+func (s *codexSession) renderDiffSidePaneLocked(sel fe.Selector, width, rows int) []string {
+	pal := s.paletteLocked()
+	out := make([]string, rows)
+	if width <= 0 || rows <= 0 {
+		return out
+	}
+	// Row 0 header: " Diff       ×  ...  +  ›"
+	leftHdr := " " + s.style(pal.fgPrimary+ansiBold, "Diff") + "       " + s.style(pal.fgMuted, "×")
+	rightHdr := s.style(pal.fgMuted, "+  ›")
+	gap := width - tui.VisibleWidth(leftHdr) - tui.VisibleWidth(rightHdr) - 1
+	if gap < 1 {
+		out[0] = clampLineWidth(leftHdr, width)
+	} else {
+		out[0] = clampLineWidth(leftHdr+strings.Repeat(" ", gap)+rightHdr, width)
+	}
+	// Body rows (word-wrapped to pane width - 1) in rows [1 .. rows-1).
+	bodyW := max(4, width-1)
+	var wrapped []string
+	for _, item := range sel.Items {
+		for _, wl := range tui.WrapTextWithAnsi(item.Label, bodyW) {
+			wrapped = append(wrapped, " "+s.styleDiffLine(wl, pal, bodyW))
+		}
+	}
+	bodyBudget := max(0, rows-2)
+	for i := 0; i < len(wrapped) && i < bodyBudget; i++ {
+		out[1+i] = clampLineWidth(wrapped[i], width)
+	}
+	// Footer row at bottom of side pane.
+	if rows >= 2 {
+		out[rows-1] = clampLineWidth(" "+s.style(ansiDim+pal.fgMuted, "esc close · ↑/↓ read · f3 find …"), width)
+	}
+	return out
+}
+
+// renderDiffSelectorLocked renders Codex's /diff panel in narrow viewports.
 func (s *codexSession) renderDiffSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
 	pal := s.paletteLocked()
 	out := []string{
@@ -2857,6 +2960,93 @@ func (s *codexSession) renderDiffSelectorLocked(sel fe.Selector, cols, maxRows i
 	}
 	out = append(out, clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "esc close · ↑/↓ read · f3 find …"), cols))
 	return out
+}
+
+// renderFolderTrustScreenLocked renders Codex's Folder access trust onboarding
+// prompt (codex-rs/tui/src/onboarding/trust_directory.rs:58-220).
+func (s *codexSession) renderFolderTrustScreenLocked(sel fe.Selector, cols, rows int) []string {
+	pal := s.paletteLocked()
+	out := make([]string, rows)
+	if cols <= 0 || rows <= 0 {
+		return out
+	}
+	var lines []string
+	lines = append(lines, "")
+	var rawLines []string
+	rawLines = append(rawLines, strings.Split(sel.Title, "\n")...)
+	if strings.TrimSpace(sel.Description) != "" {
+		rawLines = append(rawLines, strings.Split(sel.Description, "\n")...)
+	}
+	// Fallback to s.codexState.Cwd + Codex disclosure if host stripped multiline title.
+	if len(rawLines) <= 1 {
+		if s.codexState.Cwd != "" {
+			rawLines = append(rawLines, s.codexState.Cwd)
+		}
+		rawLines = append(rawLines,
+			"",
+			"Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code automatically, even without a model request. Continue only if you trust these files. Your trust decision will be saved.",
+		)
+	}
+	bodyW := max(10, cols-4)
+	for i, raw := range rawLines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			lines = append(lines, "")
+			continue
+		}
+		switch {
+		case i == 0:
+			lines = append(lines, "  "+s.style(pal.fgPrimary+ansiBold, trimmed))
+		case i == 1:
+			lines = append(lines, "  "+s.style(ansiDim+pal.fgMuted, centerTruncatePath(trimmed, bodyW)))
+		case strings.HasPrefix(trimmed, "Note: "):
+			for _, wl := range tui.WrapTextWithAnsi(trimmed, bodyW) {
+				lines = append(lines, "  "+s.style(pal.fgWarning, wl))
+			}
+		case strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "~"):
+			lines = append(lines, "  "+s.style(ansiDim+pal.fgMuted, centerTruncatePath(trimmed, bodyW)))
+		default:
+			for _, wl := range tui.WrapTextWithAnsi(trimmed, bodyW) {
+				lines = append(lines, "  "+s.style(pal.fgPrimary, wl))
+			}
+		}
+	}
+	lines = append(lines, "")
+	for idx, it := range sel.Items {
+		selected := it.ID == sel.Selected
+		lead := "  "
+		style := pal.fgPrimary
+		if selected {
+			lead = s.style(pal.fgAccent+ansiBold, "› ")
+			style = pal.fgAccent + ansiBold
+		}
+		lines = append(lines, lead+s.style(style, fmt.Sprintf("%d. %s", idx+1, it.Label)))
+	}
+	lines = append(lines, "")
+	lines = append(lines, "  "+s.style(pal.fgPrimary, "enter")+s.style(ansiDim+pal.fgMuted, " continue · ")+s.style(pal.fgPrimary, "esc")+s.style(ansiDim+pal.fgMuted, " back · ")+s.style(pal.fgPrimary, "⌃c")+s.style(ansiDim+pal.fgMuted, " quit"))
+
+	for i := 0; i < len(lines) && i < rows; i++ {
+		out[i] = clampLineWidth(lines[i], cols)
+	}
+	return out
+}
+
+// centerTruncatePath mirrors codex-rs/tui/src/text_formatting.rs center_truncate_path.
+func centerTruncatePath(path string, maxWidth int) string {
+	if maxWidth <= 0 || tui.VisibleWidth(path) <= maxWidth {
+		return path
+	}
+	if maxWidth <= 3 {
+		return tui.TruncateToWidth(path, maxWidth, "", false)
+	}
+	runes := []rune(path)
+	if len(runes) <= maxWidth {
+		return path
+	}
+	// Keep start and end with '…' in the middle.
+	leftLen := (maxWidth - 1) / 2
+	rightLen := maxWidth - 1 - leftLen
+	return string(runes[:leftLen]) + "…" + string(runes[len(runes)-rightLen:])
 }
 
 // renderPluginsSelectorLocked renders upstream Codex's tabbed Plugins browser
@@ -3248,6 +3438,11 @@ func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working, co
 	line1Text := "  " + strings.Join(segments, " · ")
 	line1 := s.style(pal.fgMuted, tui.TruncateToWidth(line1Text, cols, "…", false))
 	warns := s.activeWarningsLocked()
+	if s.agentsOpen {
+		// Upstream shows only the statusline row in the unfocused right pane while
+		// Command Center owns focus (agent_center/render.rs).
+		return []string{line1, ""}
+	}
 	if (composerPopupOpen || (composerHasText && !composerShellMode)) && working == nil && len(warns) == 0 && !s.codexState.PlanMode {
 		// Upstream hides the hint line while typing a non-shell draft or browsing a popup while idle.
 		return []string{line1}

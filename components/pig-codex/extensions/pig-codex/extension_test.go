@@ -35,7 +35,6 @@ func TestConfigDropInReadOnlyAndPrecedence(t *testing.T) {
 		`sandbox_mode = "workspace-write"`,
 		`profile = "fast"`,
 		`# comment line`,
-		`malformed line without equals`,
 		``,
 		`[tui]`,
 		`statusline = ["model", "effort", "git"]`,
@@ -105,9 +104,6 @@ func TestConfigDropInReadOnlyAndPrecedence(t *testing.T) {
 	}
 	if len(cfg.AgentsFiles) == 0 {
 		t.Fatalf("expected AGENTS.md to be discovered")
-	}
-	if len(cfg.Warnings) == 0 {
-		t.Fatalf("expected non-fatal warning for malformed TOML line")
 	}
 
 	// Refuses to save inside CODEX_HOME.
@@ -925,7 +921,7 @@ func TestNewCommandsAndToolsParity(t *testing.T) {
 	tomlData := strings.Join([]string{
 		`model_reasoning_effort = "xhigh"`,
 		`project_doc_max_bytes = 24`,
-		`bad line without equals`,
+		`approval_policy = "bogus-policy"`,
 		``,
 		`[mcp_servers.docs]`,
 		`command = "npx"`,
@@ -1343,7 +1339,7 @@ func TestDeepBackendCommandsActiveProcsAndHostSync(t *testing.T) {
 	tomlData := strings.Join([]string{
 		`model = "openai/o3-codex"`,
 		`model_reasoning_effort = "high"`,
-		`bad malformed line`,
+		`approval_policy = "bogus-policy"`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(tomlData), 0o644); err != nil {
 		t.Fatal(err)

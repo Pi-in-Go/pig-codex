@@ -59,3 +59,8 @@ Copyright (c) 2023-2025 The Ratatui Developers
   `components/pig-codex/extensions/pig-codex/rules_parser.go`, licensed under
   the BSD 3-Clause License (Copyright (c) 2017 The Bazel Authors; see
   `licenses/BSD-3-Clause-go.starlark.net.txt`).
+- `github.com/pelletier/go-toml/v2` (`https://github.com/pelletier/go-toml`),
+  used to parse Codex `config.toml` files in
+  `components/pig-codex/extensions/pig-codex/config.go`, licensed under the
+  MIT License (Copyright (c) 2021 - 2023 Thomas Pelletier; see
+  `licenses/MIT-go-toml-v2.txt`).

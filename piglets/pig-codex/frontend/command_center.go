@@ -469,7 +469,7 @@ func (s *codexSession) renderCommandCenterLocked(width, rows int) []string {
 	// Bottom footer row.
 	if rows >= 4 {
 		footerText := "  ? help · esc back · ↑/↓ move · enter open"
-		footerTrunc := tui.TruncateToWidth(footerText, max(1, width-2), "…", false)
+		footerTrunc := tui.TruncateToWidth(footerText, max(1, width-4), " …", false)
 		out[rows-1] = clampLineWidth(s.style(ansiDim+pal.fgMuted, footerTrunc), width)
 	}
 	return out
@@ -497,13 +497,23 @@ func (s *codexSession) renderCommandCenterTabsLocked(width int, pal themePalette
 			b.WriteString(s.style(pal.fgMuted, label))
 		}
 	}
-	return tui.TruncateToWidth(b.String(), width, "…", false)
+	rendered := b.String()
+	// Upstream renders a dim '›' overflow indicator at the right edge of the tab bar
+	// when additional filter tabs exist beyond the visible strip (agent_center/render.rs:239-244).
+	if width >= 10 {
+		w := tui.VisibleWidth(rendered)
+		gap := width - 2 - w - 1
+		if gap >= 1 {
+			rendered += strings.Repeat(" ", gap) + s.style(ansiDim+pal.fgMuted, "›")
+		}
+	}
+	return tui.TruncateToWidth(rendered, width, "…", false)
 }
 
 func (s *codexSession) renderCommandCenterGroupHeaderLocked(label string, count, width int, pal themePalette) string {
 	countStr := fmt.Sprintf("  %d", count)
-	avail := max(4, width-2-len(countStr)-1)
-	dispLabel := truncateLeftPath(label, avail)
+	avail := max(4, width-2-len(countStr)-2)
+	dispLabel := centerTruncatePath(label, avail)
 	return "  " + s.style(ansiDim+pal.fgMuted, dispLabel) + s.style(ansiDim+pal.fgMuted, countStr)
 }
 

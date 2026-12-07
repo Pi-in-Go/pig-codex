@@ -1,7 +1,6 @@
 package pigcodex
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,8 +8,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
+
+	toml "github.com/pelletier/go-toml/v2"
 )
 
 // ApprovalPolicy mirrors OpenAI Codex's approval_policy values.
@@ -112,6 +112,8 @@ type CodexConfig struct {
 	ProjectsTrust               map[string]string           `json:"projects_trust,omitempty"`
 	ProjectTrusted              bool                        `json:"project_trusted"`
 	ProjectTrustLevel           string                      `json:"project_trust_level,omitempty"` // "trusted" | "untrusted" | ""
+	ProjectTrustTarget          string                      `json:"project_trust_target,omitempty"`
+	ProjectHasIgnoredCodexFiles bool                        `json:"project_has_ignored_codex_files,omitempty"`
 	TitleItems                  []string                    `json:"title_items,omitempty"`
 	ModelExplicit               bool                        `json:"-"`
 	EffortExplicit              bool                        `json:"-"`
@@ -120,13 +122,14 @@ type CodexConfig struct {
 
 // PigConfigFile is the Pig-owned persistent override file (never ~/.codex/config.toml).
 type PigConfigFile struct {
-	Model          string          `json:"model,omitempty"`
-	Effort         ReasoningEffort `json:"effort,omitempty"`
-	ApprovalPolicy ApprovalPolicy  `json:"approval_policy,omitempty"`
-	SandboxMode    SandboxMode     `json:"sandbox_mode,omitempty"`
-	Profile        string          `json:"profile,omitempty"`
-	TitleItems     []string        `json:"title_items,omitempty"`
-	Statusline     []string        `json:"statusline,omitempty"`
+	Model          string            `json:"model,omitempty"`
+	Effort         ReasoningEffort   `json:"effort,omitempty"`
+	ApprovalPolicy ApprovalPolicy    `json:"approval_policy,omitempty"`
+	SandboxMode    SandboxMode       `json:"sandbox_mode,omitempty"`
+	Profile        string            `json:"profile,omitempty"`
+	TitleItems     []string          `json:"title_items,omitempty"`
+	Statusline     []string          `json:"statusline,omitempty"`
+	ProjectsTrust  map[string]string `json:"projects_trust,omitempty"`
 }
 
 // DefaultStatusline returns the default Codex TUI statusline item list.
@@ -203,12 +206,30 @@ func LoadConfig(cwd, homeDir string) CodexConfig {
 	userTOML := filepath.Join(codexHome, "config.toml")
 	applyTOMLLayer(&cfg, "user-codex", userTOML, false)
 
-	// Determine project trust from user config's [projects."<path>"].trust_level
-	// using exact-key lookup in Codex's precedence order: cwd -> project root
-	// (nearest ancestor with root marker) -> main git repo root (resolving linked
+	// Merge project trust decisions from Pig-owned config.json on top of
+	// ~/.codex/config.toml so trust lookup reads both while ~/.codex stays
+	// strictly read-only.
+	var prePig PigConfigFile
+	if rawPig, err := os.ReadFile(pigPath); err == nil {
+		if json.Unmarshal(rawPig, &prePig) == nil && len(prePig.ProjectsTrust) > 0 {
+			if cfg.ProjectsTrust == nil {
+				cfg.ProjectsTrust = map[string]string{}
+			}
+			for k, v := range prePig.ProjectsTrust {
+				if tl := strings.ToLower(strings.TrimSpace(v)); tl != "" {
+					cfg.ProjectsTrust[k] = tl
+				}
+			}
+		}
+	}
+
+	// Determine project trust from merged [projects."<path>"].trust_level + Pig-owned
+	// projects_trust using exact-key lookup in Codex's precedence order: cwd -> project
+	// root (nearest ancestor with root marker) -> main git repo root (resolving linked
 	// worktrees) (codex-rs/config/src/loader/mod.rs:1168-1205,1545-1580,1666-1712).
 	trustLevel, trustKey := resolveProjectTrustDecision(cwd, cfg.ProjectRootMarkers, cfg.ProjectRootMarkersSet, cfg.ProjectsTrust)
 	cfg.ProjectTrustLevel = trustLevel
+	cfg.ProjectTrustTarget = trustKey
 	cfg.ProjectTrusted = trustLevel == "trusted"
 
 	if cwd != "" {
@@ -230,6 +251,7 @@ func LoadConfig(cwd, homeDir string) CodexConfig {
 					hasProjectRules = true
 				}
 				if statErr == nil || hasProjectRules {
+					cfg.ProjectHasIgnoredCodexFiles = true
 					notice := formatProjectTrustDisabledNotice(trustLevel, trustKey, userTOML)
 					disabledLayer.Warning = notice
 					cfg.Warnings = append(cfg.Warnings, notice)
@@ -701,13 +723,14 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 	}
 	layer.Exists = true
 
-	doc, warns := parseMinimalTOML(string(raw))
-	for _, w := range warns {
-		msg := fmt.Sprintf("%s: %s", path, w)
-		cfg.Warnings = append(cfg.Warnings, msg)
-		if layer.Warning == "" {
-			layer.Warning = w
-		}
+	doc, err := parseTOMLDocument(raw)
+	if err != nil {
+		// Match Codex's all-or-nothing TOML parsing: never half-apply a broken
+		// config file (codex-rs/config/src/loader/mod.rs:677-681,1989-2009).
+		layer.Warning = err.Error()
+		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: %v", path, err))
+		cfg.Layers = append(cfg.Layers, layer)
+		return
 	}
 
 	if v, ok := doc.stringVal("model"); ok && v != "" {
@@ -740,19 +763,19 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: invalid sandbox_mode %q", path, v))
 		}
 	}
-	if roots, ok := doc.stringSliceVal("sandbox_workspace_write.writable_roots"); ok {
+	if roots, ok := doc.stringSliceVal("sandbox_workspace_write", "writable_roots"); ok {
 		cfg.SandboxWorkspaceWrite.WritableRoots = slices.Clone(roots)
 		layer.Overrides["sandbox_workspace_write.writable_roots"] = roots
 	}
-	if v, ok := doc.boolVal("sandbox_workspace_write.network_access"); ok {
+	if v, ok := doc.boolVal("sandbox_workspace_write", "network_access"); ok {
 		cfg.SandboxWorkspaceWrite.NetworkAccess = v
 		layer.Overrides["sandbox_workspace_write.network_access"] = v
 	}
-	if v, ok := doc.boolVal("sandbox_workspace_write.exclude_tmpdir_env_var"); ok {
+	if v, ok := doc.boolVal("sandbox_workspace_write", "exclude_tmpdir_env_var"); ok {
 		cfg.SandboxWorkspaceWrite.ExcludeTmpdirEnvVar = v
 		layer.Overrides["sandbox_workspace_write.exclude_tmpdir_env_var"] = v
 	}
-	if v, ok := doc.boolVal("sandbox_workspace_write.exclude_slash_tmp"); ok {
+	if v, ok := doc.boolVal("sandbox_workspace_write", "exclude_slash_tmp"); ok {
 		cfg.SandboxWorkspaceWrite.ExcludeSlashTmp = v
 		layer.Overrides["sandbox_workspace_write.exclude_slash_tmp"] = v
 	}
@@ -764,10 +787,10 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 			layer.Overrides["profile"] = v
 		}
 	}
-	if items, ok := doc.stringSliceVal("tui.status_line"); ok && len(items) > 0 {
+	if items, ok := doc.stringSliceVal("tui", "status_line"); ok && len(items) > 0 {
 		cfg.Statusline = items
 		layer.Overrides["tui.status_line"] = items
-	} else if items, ok := doc.stringSliceVal("tui.statusline"); ok && len(items) > 0 {
+	} else if items, ok := doc.stringSliceVal("tui", "statusline"); ok && len(items) > 0 {
 		cfg.Statusline = items
 		layer.Overrides["tui.statusline"] = items
 	}
@@ -827,7 +850,7 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 					p.SandboxMode = sb
 				}
 			}
-			if v, ok := fields["statusline"].([]string); ok && len(v) > 0 {
+			if v, ok := tomlStringSlice(fields["statusline"]); ok && len(v) > 0 {
 				p.Statusline = v
 			}
 			cfg.Profiles[profName] = p
@@ -848,7 +871,7 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 		if v, ok := fields["command"].(string); ok {
 			s.Command = v
 		}
-		if v, ok := fields["args"].([]string); ok {
+		if v, ok := tomlStringSlice(fields["args"]); ok {
 			s.Args = v
 		}
 		if v, ok := fields["url"].(string); ok {
@@ -858,7 +881,7 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 			b := v
 			s.Enabled = &b
 		}
-		if envMap, ok := fields["env"].(map[string]string); ok {
+		if envMap, ok := tomlStringMap(fields["env"]); ok {
 			if s.Env == nil {
 				s.Env = map[string]string{}
 			}
@@ -1070,14 +1093,47 @@ func ParseReasoningEffort(s string) (ReasoningEffort, bool) {
 	}
 }
 
-// ── Minimal Pure-Go TOML Parser ──────────────────────────────────────────────
+// ── Pure-Go TOML Parser (github.com/pelletier/go-toml/v2) ────────────────────
 
 type tomlDoc struct {
-	values map[string]any // dotted key -> string | bool | int64 | []string | map[string]string
+	root map[string]any
 }
 
-func (d *tomlDoc) stringVal(key string) (string, bool) {
-	v, ok := d.values[key]
+// parseTOMLDocument parses raw TOML into a nested map using go-toml/v2.
+// Syntax errors, duplicate keys, and invalid structures fail the whole file
+// (matching codex-rs/config/src/loader/mod.rs:677-681,1989-2009).
+func parseTOMLDocument(raw []byte) (*tomlDoc, error) {
+	var root map[string]any
+	if err := toml.Unmarshal(raw, &root); err != nil {
+		return nil, err
+	}
+	if root == nil {
+		root = map[string]any{}
+	}
+	return &tomlDoc{root: root}, nil
+}
+
+func (d *tomlDoc) lookup(path ...string) (any, bool) {
+	if d == nil || d.root == nil || len(path) == 0 {
+		return nil, false
+	}
+	var cur any = d.root
+	for _, seg := range path {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		next, exists := m[seg]
+		if !exists {
+			return nil, false
+		}
+		cur = next
+	}
+	return cur, true
+}
+
+func (d *tomlDoc) stringVal(path ...string) (string, bool) {
+	v, ok := d.lookup(path...)
 	if !ok {
 		return "", false
 	}
@@ -1085,25 +1141,33 @@ func (d *tomlDoc) stringVal(key string) (string, bool) {
 	return s, ok
 }
 
-func (d *tomlDoc) stringSliceVal(key string) ([]string, bool) {
-	v, ok := d.values[key]
+func (d *tomlDoc) stringSliceVal(path ...string) ([]string, bool) {
+	v, ok := d.lookup(path...)
 	if !ok {
 		return nil, false
 	}
-	ss, ok := v.([]string)
-	return ss, ok
+	return tomlStringSlice(v)
 }
 
-func (d *tomlDoc) intVal(key string) (int64, bool) {
-	v, ok := d.values[key]
+func (d *tomlDoc) intVal(path ...string) (int64, bool) {
+	v, ok := d.lookup(path...)
 	if !ok {
 		return 0, false
 	}
-	n, ok := v.(int64)
-	return n, ok
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case uint64:
+		return int64(n), true
+	default:
+		return 0, false
+	}
 }
-func (d *tomlDoc) boolVal(key string) (bool, bool) {
-	v, ok := d.values[key]
+
+func (d *tomlDoc) boolVal(path ...string) (bool, bool) {
+	v, ok := d.lookup(path...)
 	if !ok {
 		return false, false
 	}
@@ -1111,441 +1175,56 @@ func (d *tomlDoc) boolVal(key string) (bool, bool) {
 	return b, ok
 }
 
-func (d *tomlDoc) subtables(prefix string) map[string]map[string]any {
+func (d *tomlDoc) subtables(key string) map[string]map[string]any {
 	out := map[string]map[string]any{}
-	head := prefix + "."
-	for k, v := range d.values {
-		if !strings.HasPrefix(k, head) {
-			continue
+	v, ok := d.lookup(key)
+	if !ok {
+		return out
+	}
+	tbl, ok := v.(map[string]any)
+	if !ok {
+		return out
+	}
+	for subName, subVal := range tbl {
+		if fields, ok := subVal.(map[string]any); ok {
+			out[subName] = fields
 		}
-		rest := strings.TrimPrefix(k, head)
-		dot := strings.IndexByte(rest, '.')
-		if dot <= 0 {
-			continue
-		}
-		subName := rest[:dot]
-		field := rest[dot+1:]
-		if out[subName] == nil {
-			out[subName] = map[string]any{}
-		}
-		if strings.HasPrefix(field, "env.") {
-			envKey := strings.TrimPrefix(field, "env.")
-			envMap, _ := out[subName]["env"].(map[string]string)
-			if envMap == nil {
-				envMap = map[string]string{}
-				out[subName]["env"] = envMap
-			}
-			if sv, ok := v.(string); ok {
-				envMap[envKey] = sv
-			}
-			continue
-		}
-		out[subName][field] = v
 	}
 	return out
 }
 
-// parseMinimalTOML parses a practical subset of TOML (tables, dotted keys,
-// basic/literal strings, booleans, integers, string arrays, and inline tables)
-// while collecting non-fatal warnings for malformed lines.
-func parseMinimalTOML(src string) (*tomlDoc, []string) {
-	doc := &tomlDoc{values: map[string]any{}}
-	var warnings []string
-	var section string
-
-	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
-	for i := 0; i < len(lines); i++ {
-		lineNo := i + 1
-		raw := stripTOMLComment(lines[i])
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			continue
-		}
-
-		if strings.HasPrefix(trimmed, "[") {
-			if strings.HasPrefix(trimmed, "[[") {
-				// Array-of-tables: treat header cleanly as section prefix.
-				if !strings.HasSuffix(trimmed, "]]") {
-					warnings = append(warnings, fmt.Sprintf("line %d: unclosed array table header", lineNo))
-					continue
-				}
-				section = normalizeTOMLKeyPath(strings.TrimSpace(trimmed[2 : len(trimmed)-2]))
-				continue
+func tomlStringSlice(v any) ([]string, bool) {
+	switch s := v.(type) {
+	case []string:
+		return s, true
+	case []any:
+		out := make([]string, 0, len(s))
+		for _, el := range s {
+			str, ok := el.(string)
+			if !ok {
+				return nil, false
 			}
-			if !strings.HasSuffix(trimmed, "]") {
-				warnings = append(warnings, fmt.Sprintf("line %d: unclosed table header", lineNo))
-				continue
-			}
-			section = normalizeTOMLKeyPath(strings.TrimSpace(trimmed[1 : len(trimmed)-1]))
-			continue
+			out = append(out, str)
 		}
-
-		eq := findTopLevelChar(trimmed, '=')
-		if eq < 0 {
-			warnings = append(warnings, fmt.Sprintf("line %d: expected key = value", lineNo))
-			continue
-		}
-
-		keyPart := normalizeTOMLKeyPath(strings.TrimSpace(trimmed[:eq]))
-		if keyPart == "" {
-			warnings = append(warnings, fmt.Sprintf("line %d: empty key", lineNo))
-			continue
-		}
-		valPart := strings.TrimSpace(trimmed[eq+1:])
-
-		// Handle multi-line triple-quoted strings ("""...""" or '''...''').
-		rawEq := findTopLevelChar(lines[i], '=')
-		rawAfterEq := ""
-		if rawEq >= 0 {
-			rawAfterEq = strings.TrimSpace(lines[i][rawEq+1:])
-		}
-		if strings.HasPrefix(rawAfterEq, `"""`) || strings.HasPrefix(rawAfterEq, `'''`) {
-			delim := rawAfterEq[:3]
-			rest := rawAfterEq[3:]
-			if closeIdx := findTripleQuoteClose(rest, delim); closeIdx >= 0 {
-				valPart = delim + rest[:closeIdx] + delim
-			} else {
-				var buf bytes.Buffer
-				buf.WriteString(delim)
-				buf.WriteString(rest)
-				closed := false
-				for i+1 < len(lines) {
-					i++
-					buf.WriteByte('\n')
-					if closeIdx := findTripleQuoteClose(lines[i], delim); closeIdx >= 0 {
-						buf.WriteString(lines[i][:closeIdx])
-						buf.WriteString(delim)
-						closed = true
-						break
-					}
-					buf.WriteString(lines[i])
-				}
-				if !closed {
-					warnings = append(warnings, fmt.Sprintf("line %d: unclosed multiline string", lineNo))
-					continue
-				}
-				valPart = buf.String()
-			}
-		} else if strings.HasPrefix(valPart, "[") && !isBalancedBrackets(valPart) {
-			// Handle multi-line arrays (`[` ... `]`).
-			var buf bytes.Buffer
-			buf.WriteString(valPart)
-			for i+1 < len(lines) && !isBalancedBrackets(buf.String()) {
-				i++
-				buf.WriteByte('\n')
-				buf.WriteString(stripTOMLComment(lines[i]))
-			}
-			valPart = strings.TrimSpace(buf.String())
-		}
-
-		val, err := parseTOMLValue(valPart)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("line %d: %v", lineNo, err))
-			continue
-		}
-
-		fullKey := keyPart
-		if section != "" {
-			fullKey = section + "." + keyPart
-		}
-		doc.values[fullKey] = val
+		return out, true
+	default:
+		return nil, false
 	}
-
-	return doc, warnings
 }
 
-func normalizeTOMLKeyPath(raw string) string {
-	var parts []string
-	var cur strings.Builder
-	inQuote := byte(0)
-	for i := 0; i < len(raw); i++ {
-		ch := raw[i]
-		if inQuote != 0 {
-			if ch == inQuote && (inQuote == '\'' || i == 0 || raw[i-1] != '\\') {
-				inQuote = 0
-			} else {
-				cur.WriteByte(ch)
-			}
-			continue
-		}
-		if ch == '"' || ch == '\'' {
-			inQuote = ch
-			continue
-		}
-		if ch == '.' {
-			parts = append(parts, strings.TrimSpace(cur.String()))
-			cur.Reset()
-			continue
-		}
-		cur.WriteByte(ch)
-	}
-	if tail := strings.TrimSpace(cur.String()); tail != "" {
-		parts = append(parts, tail)
-	}
-	return strings.Join(parts, ".")
-}
-
-func stripTOMLComment(line string) string {
-	inQuote := byte(0)
-	for i := 0; i < len(line); i++ {
-		ch := line[i]
-		if inQuote != 0 {
-			if ch == inQuote && (inQuote == '\'' || i == 0 || line[i-1] != '\\') {
-				inQuote = 0
-			}
-			continue
-		}
-		if ch == '"' || ch == '\'' {
-			inQuote = ch
-			continue
-		}
-		if ch == '#' {
-			return line[:i]
-		}
-	}
-	return line
-}
-
-func findTopLevelChar(s string, target byte) int {
-	inQuote := byte(0)
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if inQuote != 0 {
-			if ch == inQuote && (inQuote == '\'' || i == 0 || s[i-1] != '\\') {
-				inQuote = 0
-			}
-			continue
-		}
-		if ch == '"' || ch == '\'' {
-			inQuote = ch
-			continue
-		}
-		if ch == target {
-			return i
-		}
-	}
-	return -1
-}
-
-func isBalancedBrackets(s string) bool {
-	depth := 0
-	inQuote := byte(0)
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if inQuote != 0 {
-			if ch == inQuote && (inQuote == '\'' || i == 0 || s[i-1] != '\\') {
-				inQuote = 0
-			}
-			continue
-		}
-		switch ch {
-		case '"', '\'':
-			inQuote = ch
-		case '[':
-			depth++
-		case ']':
-			depth--
-		}
-	}
-	return depth <= 0 && inQuote == 0
-}
-
-func parseTOMLValue(raw string) (any, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return nil, errors.New("empty value")
-	}
-	switch s[0] {
-	case '"':
-		if strings.HasPrefix(s, `"""`) {
-			if len(s) < 6 || !strings.HasSuffix(s, `"""`) {
-				return nil, errors.New("unclosed multiline basic string")
-			}
-			body := s[3 : len(s)-3]
-			body = strings.TrimPrefix(body, "\n")
-			return unescapeTOMLBasicString(body), nil
-		}
-		u, err := strconv.Unquote(s)
-		if err != nil {
-			return nil, fmt.Errorf("invalid string literal: %w", err)
-		}
-		return u, nil
-	case '\'':
-		if strings.HasPrefix(s, `'''`) {
-			if len(s) < 6 || !strings.HasSuffix(s, `'''`) {
-				return nil, errors.New("unclosed multiline literal string")
-			}
-			body := s[3 : len(s)-3]
-			body = strings.TrimPrefix(body, "\n")
-			return body, nil
-		}
-		if len(s) < 2 || s[len(s)-1] != '\'' {
-			return nil, errors.New("unclosed literal string")
-		}
-		return s[1 : len(s)-1], nil
-	case '[':
-		if s[len(s)-1] != ']' {
-			return nil, errors.New("unclosed array")
-		}
-		inner := strings.TrimSpace(s[1 : len(s)-1])
-		if inner == "" {
-			return []string{}, nil
-		}
-		elems := splitTOMLList(inner)
-		out := make([]string, 0, len(elems))
-		for _, el := range elems {
-			el = strings.TrimSpace(el)
-			if el == "" {
-				continue
-			}
-			v, err := parseTOMLValue(el)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, fmt.Sprint(v))
-		}
-		return out, nil
-	case '{':
-		if s[len(s)-1] != '}' {
-			return nil, errors.New("unclosed inline table")
-		}
-		inner := strings.TrimSpace(s[1 : len(s)-1])
-		m := map[string]string{}
-		if inner == "" {
-			return m, nil
-		}
-		for _, pair := range splitTOMLList(inner) {
-			pair = strings.TrimSpace(pair)
-			if pair == "" {
-				continue
-			}
-			eq := findTopLevelChar(pair, '=')
-			if eq < 0 {
-				return nil, fmt.Errorf("invalid inline table entry %q", pair)
-			}
-			k := normalizeTOMLKeyPath(strings.TrimSpace(pair[:eq]))
-			v, err := parseTOMLValue(strings.TrimSpace(pair[eq+1:]))
-			if err != nil {
-				return nil, err
-			}
-			m[k] = fmt.Sprint(v)
-		}
-		return m, nil
-	}
-
-	if s == "true" {
-		return true, nil
-	}
-	if s == "false" {
-		return false, nil
-	}
-	cleanedNum := strings.ReplaceAll(s, "_", "")
-	if n, err := strconv.ParseInt(cleanedNum, 10, 64); err == nil {
-		return n, nil
-	}
-	if f, err := strconv.ParseFloat(cleanedNum, 64); err == nil {
-		return f, nil
-	}
-	return nil, fmt.Errorf("unrecognized value %q", s)
-}
-
-func findTripleQuoteClose(s, delim string) int {
-	if delim == `'''` {
-		return strings.Index(s, delim)
-	}
-	for i := 0; i+3 <= len(s); i++ {
-		if s[i:i+3] == delim {
-			// Count preceding backslashes to ignore escaped quotes.
-			bs := 0
-			for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
-				bs++
-			}
-			if bs%2 == 0 {
-				return i
+func tomlStringMap(v any) (map[string]string, bool) {
+	switch m := v.(type) {
+	case map[string]string:
+		return m, true
+	case map[string]any:
+		out := make(map[string]string, len(m))
+		for k, val := range m {
+			if sv, ok := val.(string); ok {
+				out[k] = sv
 			}
 		}
+		return out, true
+	default:
+		return nil, false
 	}
-	return -1
-}
-
-func unescapeTOMLBasicString(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			switch s[i+1] {
-			case 'n':
-				b.WriteByte('\n')
-				i++
-				continue
-			case 'r':
-				b.WriteByte('\r')
-				i++
-				continue
-			case 't':
-				b.WriteByte('\t')
-				i++
-				continue
-			case '"':
-				b.WriteByte('"')
-				i++
-				continue
-			case '\\':
-				b.WriteByte('\\')
-				i++
-				continue
-			case '\n':
-				// Line-ending backslash trims newline and following whitespace.
-				i += 2
-				for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
-					i++
-				}
-				i--
-				continue
-			}
-		}
-		b.WriteByte(s[i])
-	}
-	return b.String()
-}
-
-func splitTOMLList(s string) []string {
-	var parts []string
-	var cur strings.Builder
-	inQuote := byte(0)
-	depth := 0
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if inQuote != 0 {
-			cur.WriteByte(ch)
-			if ch == inQuote && (inQuote == '\'' || i == 0 || s[i-1] != '\\') {
-				inQuote = 0
-			}
-			continue
-		}
-		switch ch {
-		case '"', '\'':
-			inQuote = ch
-			cur.WriteByte(ch)
-		case '[', '{':
-			depth++
-			cur.WriteByte(ch)
-		case ']', '}':
-			depth--
-			cur.WriteByte(ch)
-		case ',':
-			if depth == 0 {
-				parts = append(parts, cur.String())
-				cur.Reset()
-			} else {
-				cur.WriteByte(ch)
-			}
-		default:
-			cur.WriteByte(ch)
-		}
-	}
-	if cur.Len() > 0 {
-		parts = append(parts, cur.String())
-	}
-	return parts
 }

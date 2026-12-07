@@ -1,4 +1,4 @@
-# Pig-Codex Parity Scoreboard (Pass 24)
+# Pig-Codex Parity Scoreboard (Pass 25)
 
 - **Pass 5 (47 static/picker/slash scenarios)**: 15/47 identical (442 diff lines)
 - **Pass 7 (+12 live-turn & approval scenarios)**: 17/61 identical (497 diff lines)
@@ -18,13 +18,14 @@
 - **Pass 22 (Round 24 Starlark .rules parser, untrusted 100-cmd parity, Windows dangerous 20-case parity, +10 pass23 scenarios)**: **38/61 identical (209 diff lines) on original 61; 38/91 identical (478 diff lines across 91 scenarios)**
 - **Pass 23 (Round 25 Starlark-in-Go 82-case oracle, untrusted ls prompt, pass23 fixes)**: **38/61 identical (209 diff lines) on original 61; 42/91 identical (435 diff lines across 91 scenarios)**
 - **Pass 24 (Round 26 untrusted cloned-repo trust gating, /title & /diff panels, Codex slash popup order)**: **38/61 identical (214 diff lines) on original 61; 42/91 identical (429 diff lines across 91 scenarios)**
+- **Pass 25 (Round 28 go-toml/v2 config reader, Folder access trust prompt, /diff right side pane, Command Center alignment, Esc prompt restore, 8-row slash popup)**: **38/61 identical (181 diff lines) on original 61; 44/92 identical (376 diff lines across 92 scenarios)**
 
 Normalization strips ANSI escapes, rule borders, braille welcome art, version/model/tmp-path strings, and measured elapsed durations (`[DUR]`) in `Worked for` lines; elapsed times are measured live, never frozen.
 
 | Group | Scenario | Diff Lines | Status |
 |---|---|---:|---|
 | `pass4` | `cmd_debug_config` | 11 | diff |
-| `pass4` | `cmd_diff` | 42 | diff |
+| `pass4` | `cmd_diff` | 11 | diff |
 | `pass4` | `cmd_init_prefix` | 0 | identical |
 | `pass4` | `cmd_mcp` | 8 | diff |
 | `pass4` | `cmd_model` | 42 | diff |
@@ -49,17 +50,17 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass4` | `key_shortcuts_esc` | 0 | identical |
 | `pass4` | `key_shortcuts_qmark` | 0 | identical |
 | `pass4` | `key_skill_dollar` | 0 | identical |
-| `pass4` | `slash_popup` | 13 | diff |
-| `pass4` | `slash_popup_down` | 13 | diff |
+| `pass4` | `slash_popup` | 12 | diff |
+| `pass4` | `slash_popup_down` | 14 | diff |
 | `pass4` | `slash_popup_esc` | 0 | identical |
 | `pass4` | `startup_122x40` | 0 | identical |
 | `pass4-80x24` | `cmd_status_80x24` | 2 | diff |
 | `pass4-80x24` | `key_shortcuts_80x24` | 2 | diff |
-| `pass4-80x24` | `slash_popup_80x24` | 14 | diff |
+| `pass4-80x24` | `slash_popup_80x24` | 13 | diff |
 | `pass4-80x24` | `startup_80x24` | 0 | identical |
 | `pass4-100x30` | `cmd_permissions_100x30` | 7 | diff |
 | `pass4-100x30` | `cmd_pwd_100x30` | 0 | identical |
-| `pass4-100x30` | `slash_popup_100x30` | 13 | diff |
+| `pass4-100x30` | `slash_popup_100x30` | 12 | diff |
 | `pass4-100x30` | `startup_100x30` | 0 | identical |
 | `pass5` | `cmd_cd_dot` | 3 | diff |
 | `pass5` | `cmd_compact_prefix` | 0 | identical |
@@ -91,7 +92,7 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass17` | `cmd_keymap` | 35 | diff |
 | `pass17` | `cmd_memories` | 9 | diff |
 | `pass17` | `cmd_title` | 5 | diff |
-| `pass17` | `key_agents_left` | 22 | diff |
+| `pass17` | `key_agents_left` | 7 | diff |
 | `pass17` | `key_plan_shift_tab` | 4 | diff |
 | `pass17` | `key_warnings_f2` | 7 | diff |
 | `pass22` | `cmd_apps` | 5 | diff |
@@ -110,7 +111,8 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass23` | `cmd_voice` | 6 | diff |
 | `pass23` | `cmd_worktree` | 6 | diff |
 | `pass23` | `turn_cmd_fail_detail` | 0 | identical |
-| `pass23` | `turn_cmd_interrupted` | 5 | diff |
+| `pass23` | `turn_cmd_interrupted` | 0 | identical |
 | `pass23` | `turn_cmd_long_output` | 0 | identical |
 | `pass23` | `turn_patch_then_cmd` | 0 | identical |
 | `pass23` | `turn_two_cmds` | 0 | identical |
+| `pass25` | `trust_prompt` | 0 | identical |

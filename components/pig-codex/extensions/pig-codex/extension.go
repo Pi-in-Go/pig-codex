@@ -105,21 +105,21 @@ type ProcSummary struct {
 type codexRuntime struct {
 	mu sync.RWMutex
 
-	cfg         CodexConfig
-	cwd         string
-	planMode    bool
-	plan        []PlanStep
-	gitBranch   string
-	gitDirty    bool
-	agentsText  string
-	agentsWarn  []string
-	execMgr     *execManager
-	approvals   *approvalStore
-	sessions    []SessionSummary
-	linkedCodex *linkedCodexSession
-	plugins     []CodexPlugin
-	turnActive  bool
-
+	cfg            CodexConfig
+	cwd            string
+	planMode       bool
+	plan           []PlanStep
+	gitBranch      string
+	gitDirty       bool
+	agentsText     string
+	agentsWarn     []string
+	execMgr        *execManager
+	approvals      *approvalStore
+	sessions       []SessionSummary
+	linkedCodex    *linkedCodexSession
+	plugins        []CodexPlugin
+	turnActive     bool
+	lastUserPrompt string
 	// Single-flight async git probe coordination.
 	gitProbeRunning bool
 	gitProbePending bool
@@ -153,8 +153,40 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		cwd := ctx.Cwd()
 		home, _ := os.UserHomeDir()
 		cfg := LoadConfig(cwd, home)
+		// Publish initial cwd before any startup prompt so the frontend has the
+		// exact working directory for rendering the Folder access screen.
+		s.mu.Lock()
+		s.cfg = cfg
+		s.cwd = cwd
+		s.mu.Unlock()
+		s.publishState(ctx)
 
-		// Best-effort sync of explicit config.toml / profile / Pig / env model & effort to PiG host.
+		// Port of Codex's folder trust onboarding prompt
+		// (codex-rs/tui/src/onboarding/trust_directory.rs:60-200,
+		// codex-rs/tui/src/onboarding/directory_trust.rs:80-140).
+		// Shown only when the project has .codex files that would otherwise be
+		// ignored and no explicit trust decision has been stored yet.
+		if ctx.HasUI() && !cfg.ProjectTrusted && cfg.ProjectTrustLevel == "" && cfg.ProjectHasIgnoredCodexFiles {
+			trustTarget := cfg.ProjectTrustTarget
+			if trustTarget == "" {
+				trustTarget = cwd
+			}
+			title := buildFolderTrustPromptTitle(cwd, trustTarget)
+			choice, ok, err := ctx.SelectWithOptions(title, []string{
+				"Trust and continue",
+				"Back to Agent Command Center",
+			}, sdk.DialogOptions{BlockedKind: "permission"})
+			if err == nil && ok && strings.TrimSpace(fmt.Sprint(choice)) == "Trust and continue" {
+				if saveErr := saveProjectTrustDecision(cfg.PigConfigPath, cfg.CodexHome, trustTarget, "trusted"); saveErr != nil {
+					cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("failed to save project trust decision: %v", saveErr))
+				} else {
+					cfg = LoadConfig(cwd, home)
+				}
+			} else if err == nil {
+				// User declined or pressed Esc: stay untrusted, keep .codex ignored,
+				// and leave the decision unstored (or quit if requested).
+			}
+		}
 		if cfg.ModelExplicit && strings.TrimSpace(cfg.Model) != "" {
 			if ok, err := ctx.SetModelNamed(cfg.Model); err != nil {
 				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("could not apply configured model %q: %v", cfg.Model, err))
@@ -208,7 +240,21 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		return nil, nil
 	})
 
+	ext.OnEvent(sdk.EventInput, func(_ sdk.Context, data map[string]any) (any, error) {
+		if text := strings.TrimSpace(stringParam(data, "text")); text != "" && !strings.HasPrefix(text, "/") {
+			s.mu.Lock()
+			s.lastUserPrompt = text
+			s.mu.Unlock()
+		}
+		return nil, nil
+	})
+
 	ext.OnEvent(sdk.EventBeforeAgentStart, func(ctx sdk.Context, data map[string]any) (any, error) {
+		if prompt := strings.TrimSpace(stringParam(data, "prompt")); prompt != "" {
+			s.mu.Lock()
+			s.lastUserPrompt = prompt
+			s.mu.Unlock()
+		}
 		// Always use sections.Set("codex", ...) — NEVER ForceSystemPrompt!
 		opts, ok := data["systemPromptOptions"].(map[string]any)
 		if !ok || opts == nil {
@@ -305,9 +351,20 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 	ext.OnEvent(sdk.EventTurnEnd, func(ctx sdk.Context, data map[string]any) (any, error) {
 		s.mu.Lock()
 		s.turnActive = false
+		lastPrompt := s.lastUserPrompt
 		s.mu.Unlock()
 		if s.approvals != nil {
 			s.approvals.resetTurn()
+		}
+		// On user-interrupted turn (Esc abort), restore the submitted prompt text to the
+		// composer matching upstream codex-rs/tui/src/chatwidget/input_restore.rs:474-501.
+		if isAbortedTurnEnd(data) && lastPrompt != "" && ctx.HasUI() {
+			if curText, err := ctx.GetEditorText(); err == nil && strings.TrimSpace(curText) == "" {
+				ctx.SetEditorText(lastPrompt)
+			}
+			s.mu.Lock()
+			s.lastUserPrompt = ""
+			s.mu.Unlock()
 		}
 		s.handleMessageEndForWriteBack(data)
 		s.syncHostModel(ctx)
@@ -320,6 +377,7 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 	ext.OnEvent(sdk.EventAgentSettled, func(ctx sdk.Context, _ map[string]any) (any, error) {
 		s.mu.Lock()
 		s.turnActive = false
+		s.lastUserPrompt = ""
 		s.mu.Unlock()
 		s.syncHostModel(ctx)
 		s.refreshSessions(ctx)
@@ -764,11 +822,91 @@ func (s *codexRuntime) persistPigConfig() error {
 		ApprovalPolicy: approval,
 		SandboxMode:    sandbox,
 		Profile:        profile,
+		TitleItems:     existing.TitleItems,
 		Statusline:     statusline,
+		ProjectsTrust:  existing.ProjectsTrust,
 	}
 	return SavePigConfig(path, codexHome, pf)
 }
 
+// saveProjectTrustDecision persists a project trust_level ("trusted" or "untrusted")
+// into the Pig-owned config.json (never ~/.codex/config.toml).
+func saveProjectTrustDecision(pigPath, codexHome, trustTarget, level string) error {
+	if pigPath == "" || strings.TrimSpace(trustTarget) == "" {
+		return nil
+	}
+	var existing PigConfigFile
+	if raw, err := os.ReadFile(pigPath); err == nil {
+		_ = json.Unmarshal(raw, &existing)
+	}
+	if existing.ProjectsTrust == nil {
+		existing.ProjectsTrust = map[string]string{}
+	}
+	existing.ProjectsTrust[trustTarget] = strings.ToLower(strings.TrimSpace(level))
+	return SavePigConfig(pigPath, codexHome, existing)
+}
+
+// buildFolderTrustPromptTitle formats the folder trust prompt header using
+// Codex's exact disclosure wording (codex-rs/tui/src/onboarding/trust_directory.rs:70-75,156-205).
+func buildFolderTrustPromptTitle(cwd, trustTarget string) string {
+	var lines []string
+	lines = append(lines, "Folder access")
+	if cwd != "" {
+		lines = append(lines, cwd)
+	}
+	canonCwd := cwd
+	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
+		canonCwd = resolved
+	}
+	if trustTarget != "" && trustTarget != cwd && trustTarget != canonCwd {
+		lines = append(lines,
+			"",
+			"Note: You’re in a subdirectory of a Git project. Trusting will apply to the repository root:",
+			trustTarget,
+		)
+	}
+	lines = append(lines,
+		"",
+		"Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code automatically, even without a model request. Continue only if you trust these files. Your trust decision will be saved.",
+	)
+	return strings.Join(lines, "\n")
+}
+
+// isAbortedTurnEnd detects whether a turn_end payload represents a user-interrupted
+// (aborted) turn so the submitted prompt can be restored to the composer.
+func isAbortedTurnEnd(data map[string]any) bool {
+	if data == nil {
+		return false
+	}
+	if msg, ok := data["message"].(map[string]any); ok {
+		if sr, _ := msg["stopReason"].(string); strings.EqualFold(sr, "aborted") {
+			return true
+		}
+		if em, _ := msg["errorMessage"].(string); strings.Contains(strings.ToLower(em), "abort") {
+			return true
+		}
+	}
+	if trs, ok := data["toolResults"].([]any); ok {
+		for _, tr := range trs {
+			m, ok := tr.(map[string]any)
+			if !ok {
+				continue
+			}
+			if isErr, _ := m["isError"].(bool); isErr {
+				if content, ok := m["content"].([]any); ok {
+					for _, block := range content {
+						if bm, ok := block.(map[string]any); ok {
+							if txt, _ := bm["text"].(string); strings.Contains(strings.ToLower(txt), "abort") {
+								return true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
+}
 func (s *codexRuntime) buildPromptSection() string {
 	st := s.snapshotState()
 	s.mu.RLock()
