@@ -1,31 +1,61 @@
-# `pig-codex`
+<h1 align="center">pig-codex</h1>
 
-Unofficial Go port of [OpenAI Codex CLI](https://github.com/openai/codex) (`b5f14a17b3`, Apache-2.0) as a single fused [PiG](https://github.com/MichaelKinsy/PiG) v0.9.0 Piglet binary with a native D91 Codex TUI frontend.
+<p align="center">
+  Unofficial Go port of OpenAI Codex CLI as a fused PiG Piglet.
+</p>
 
-> Unofficial and not affiliated with OpenAI.
+<p align="center">
+  <a href="https://github.com/Pi-in-Go/pig-codex/actions/workflows/ci.yml"><img src="https://github.com/Pi-in-Go/pig-codex/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8" alt="Go: 1.26+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
+  <br>
+  <a href="https://github.com/openai/codex"><img src="https://img.shields.io/badge/Upstream-openai/codex%20b5f14a17b3-8A2BE2" alt="Upstream: openai/codex b5f14a17b3"></a>
+  <a href="https://pi-in-go.dev"><img src="https://img.shields.io/badge/PiG-pi--in--go.dev-25c99b" alt="PiG: pi-in-go.dev"></a>
+</p>
 
-## Features
-- **Codex V4A `apply_patch`** (`Add`/`Update`/`Move`/`Delete`, 4-pass `seekSequence`, workspace containment, `read-only` sandbox rejection, symlink & mode preservation).
-- **Read-only `~/.codex/config.toml` + `.codex/config.toml` drop-in** (pure-Go TOML parser, Pig-wins precedence, never mutates `CODEX_HOME`).
-- **Approval & Sandbox Policies** (`untrusted`/`on-failure`/`on-request`/`never` × `read-only`/`workspace-write`/`danger-full-access`) + dangerous-command detection.
-- **Canonical Codex Tools**: `shell_command` (bounded timeout, 256 KiB cap, Unix pgid kill), `apply_patch`, `update_plan`, `view_image`, `request_user_input`.
-- **Slash Commands**: `/status`, `/diff`, `/plan`, `/approvals`, `/sandbox`, `/model`, `/effort`, `/statusline`, `/debug-config`, `/help`.
-- **Native D91 Codex TUI**: `>_ OpenAI Codex` header card, rounded composer box, live collapsible Plan checklist, Codex statusline, windowed `Selector`/`Settings` with `Confirm`, Kitty keyboard protocol, `NO_COLOR`, and `SIGWINCH` overlay retention.
+---
 
+`pig-codex` ports [OpenAI Codex CLI](https://github.com/openai/codex) (`b5f14a17b3`, Apache-2.0) to [PiG](https://github.com/MichaelKinsy/PiG) as a single Go binary with a terminal frontend, Tern native surface support, and read-only `~/.codex/config.toml` drop-in loading.
 
-## OS Process Sandboxing
+## Build and run
 
-Shell commands launched by `exec_command` are confined by an OS-level process sandbox whenever the host provides one, matching upstream Codex's sandbox modes:
+Requires Go 1.26+ and a matching `pig` binary.
 
-- **macOS (`darwin`)**: `/usr/bin/sandbox-exec` (Seatbelt) using upstream's `.sbpl` policies. `read-only` denies all filesystem writes (except `/dev/null` and PTYs) and disables network access; `workspace-write` allows writes only inside the workspace root and system temp directories (`/private/tmp`, `/private/var/tmp`, `$TMPDIR`) while protecting `.git`, `.agents`, `.codex`, and `.aws` from modification and disabling network access by default; `danger-full-access` runs unsandboxed.
-- **Linux**: `bwrap` (bubblewrap) when on `PATH` (`--ro-bind / /`, `--dev /dev`, `--proc /proc`, `--unshare-user --unshare-pid --unshare-ipc --cap-drop ALL`, `--unshare-net` by default, with `--bind` on the workspace root + temp dirs and `--ro-bind` overlays on `.git`/`.agents`/`.codex`/`.aws` under `workspace-write`).
-- **Windows & Linux without `bwrap`**: no OS process sandbox is available, so `pig-codex` fails closed for shell commands — non-read-only commands prompt for approval under `on-request`/`on-failure` and are denied under `never` (unless `danger-full-access`), and the header and `/status` explicitly display `workspace-write (no OS sandbox: commands ask first)` rather than the bare mode name. `apply_patch` always enforces workspace containment and `read-only` rejection in-process on every OS.
-## Tern
+```sh
+mkdir -p dist/staged/piglets/pig-codex/packages
+cp -R piglets/pig-codex/. dist/staged/piglets/pig-codex/
+cp -R components/pig-codex dist/staged/piglets/pig-codex/packages/pig-codex
+sed 's|local:\.\./\.\./components/pig-codex|local:./packages/pig-codex|g' \
+  piglets/pig-codex/piglet.yaml > dist/staged/piglets/pig-codex/piglet.yaml
 
-When run directly in a [Tern](https://stencil.so/tern) pane (`TERM_PROGRAM=tern` with no multiplexer such as `TMUX`, `STY`, `ZELLIJ`, or `HERDR_ENV` in between and Tern's "Native program surfaces" enabled), `pig-codex` draws natively through the Tern Surface Protocol (TSP) via `pig-tern/frontend`. Outside Tern, or if Tern does not answer the hello / closes the surface mid-run, it falls back seamlessly to `pig-codex`'s ANSI TUI.
+pig piglet validate dist/staged/piglets/pig-codex/piglet.yaml
+pig piglet build dist/staged/piglets/pig-codex/piglet.yaml --format binary --out ./pig-codex
+./pig-codex
+```
 
-- **Native elements**: branded `>_ pig-codex` welcome card (`card`), structured assistant turns (`col`/`md` with `text` turn footer), toasts (`toast`) and compaction dividers (`rule`), numbered approval overlays (`card`/`button`) and inline forms, tool cards (`shell` for `exec_command`/`shell_command` with `Ran`/`Running` titles, `diff` for `apply_patch` with per-file `+N -M` stats, `checklist` for `update_plan`, `agent` for subagents, `tool` for `view_image`/`write_stdin`/MCP/etc.), consecutive read/search/list exploration commands folded into an `Explored` tool group, right-docked status sidebar (`overlay` with `kv`, `meter` for context left, live collapsible `checklist` for the active plan toggled by `Ctrl+P`, warnings list toggled by `F2`, and `table` for background processes; machine-readable `codex-state:` JSON is stripped from the bottom status strip via `FooterFilter`), composer-top dock header for Plan mode (`col`/`row`/`badge`, toggled by `Shift+Tab`), native `editor` with caret-anchored autocomplete, `picker`/`prefs` sheets for selectors and settings, custom working row with Stop (`row`/`spinner`/`elapsed`/`button`), and post-turn receipt (`text`).
-- **Opt-outs**: set `PIG_TUI_NATIVE=0` (or `TERN_TSP=0`) to stay on `pig-codex`'s ANSI TUI inside Tern; set `PIG_CODEX_STOCK_TUI=1` to decline both native Tern and ANSI and use PiG's stock TUI.
+## What is included
 
-## Verification
-Verified with `pig-porter` v3.1 (`0 P0, 0 P1, 0 P2` static audit, 100% portmap parity, drop-in + E2E + live PTY frame invariants). See [`piglets/pig-codex/PARITY.md`](piglets/pig-codex/PARITY.md).
+| Surface | Details |
+| --- | --- |
+| Tools | `shell_command`, `exec_command`, `apply_patch` (V4A grammar), `update_plan`, `view_image`, `request_user_input` |
+| Config drop-in | Read-only `~/.codex/config.toml` and `.codex/config.toml` (never modifies `CODEX_HOME`); configured MCP servers start after project trust |
+| Sandbox & approvals | `untrusted`, `on-failure`, `on-request`, `never` paired with `read-only`, `workspace-write`, `danger-full-access` and OS process sandboxing |
+| Commands | `/status`, `/diff`, `/plan`, `/approvals`, `/sandbox`, `/model`, `/effort`, `/statusline`, `/debug-config` |
+
+## Layout
+
+```text
+components/pig-codex/   Go extension (tools, config loader, sandbox policy, prompts, commands)
+piglets/pig-codex/      Piglet manifest, terminal + Tern frontend, PARITY.md, proof/
+```
+
+## Test
+
+```sh
+go -C components/pig-codex/extensions/pig-codex test -count=1 ./...
+go -C piglets/pig-codex/frontend test -count=1 ./...
+```
+
+## Upstream and license
+
+Unofficial Go port of [openai/codex](https://github.com/openai/codex); not affiliated with or endorsed by OpenAI. See [`LICENSE`](LICENSE), [`components/pig-codex/provenance.json`](components/pig-codex/provenance.json), and [`piglets/pig-codex/PARITY.md`](piglets/pig-codex/PARITY.md).

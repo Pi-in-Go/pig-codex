@@ -1,0 +1,16 @@
+{"id": "command:approvals", "area": "command", "title": "/approvals", "tier": "unit-proven"}
+{"id": "command:debug-config", "area": "command", "title": "/debug-config", "tier": "unit-proven"}
+{"id": "command:diff", "area": "command", "title": "/diff", "tier": "unit-proven"}
+{"id": "command:effort", "area": "command", "title": "/effort", "tier": "unit-proven"}
+{"id": "command:plan", "area": "command", "title": "/plan", "tier": "unit-proven"}
+{"id": "command:sandbox", "area": "command", "title": "/sandbox", "tier": "unit-proven"}
+{"id": "command:status", "area": "command", "title": "/status", "tier": "unit-proven"}
+{"id": "command:statusline", "area": "command", "title": "/statusline", "tier": "unit-proven"}
+{"id": "config:codex-toml-dropin", "area": "config", "title": "~/.codex/config.toml drop-in", "tier": "runtime-proven"}
+{"id": "policy:approval-sandbox", "area": "permission", "title": "approval & sandbox policy", "tier": "unit-proven"}
+{"id": "tool:apply_patch", "area": "tool", "title": "apply_patch", "tier": "runtime-proven"}
+{"id": "tool:request_user_input", "area": "tool", "title": "request_user_input", "tier": "unit-proven"}
+{"id": "tool:shell_command", "area": "tool", "title": "shell_command", "tier": "unit-proven"}
+{"id": "tool:update_plan", "area": "tool", "title": "update_plan", "tier": "runtime-proven"}
+{"id": "tool:view_image", "area": "tool", "title": "view_image", "tier": "unit-proven"}
+{"id": "ui:d91-codex-tui", "area": "ui", "title": "D91 Codex TUI frontend", "tier": "runtime-proven"}
