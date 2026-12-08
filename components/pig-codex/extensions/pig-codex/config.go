@@ -45,13 +45,20 @@ const (
 	EffortMax     ReasoningEffort = "max"
 )
 
-// MCPServerConfig represents a `[mcp_servers.<name>]` table from Codex config.
+// MCPServerConfig represents a `[mcp_servers.<name>]` table from Codex config
+// (codex-rs/config/src/mcp_types.rs:232-314).
 type MCPServerConfig struct {
-	Command string            `json:"command,omitempty"`
-	Args    []string          `json:"args,omitempty"`
-	URL     string            `json:"url,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	Enabled *bool             `json:"enabled,omitempty"`
+	Command           string            `json:"command,omitempty"`
+	Args              []string          `json:"args,omitempty"`
+	Cwd               string            `json:"cwd,omitempty"`
+	URL               string            `json:"url,omitempty"`
+	Env               map[string]string `json:"env,omitempty"`
+	EnvVars           []string          `json:"env_vars,omitempty"`
+	Enabled           *bool             `json:"enabled,omitempty"`
+	StartupTimeoutSec *float64          `json:"startup_timeout_sec,omitempty"`
+	ToolTimeoutSec    *float64          `json:"tool_timeout_sec,omitempty"`
+	EnabledTools      []string          `json:"enabled_tools,omitempty"`
+	DisabledTools     []string          `json:"disabled_tools,omitempty"`
 }
 
 // ProfileConfig represents a `[profiles.<name>]` table from Codex config.
@@ -946,6 +953,9 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 		if v, ok := tomlStringSlice(fields["args"]); ok {
 			s.Args = v
 		}
+		if v, ok := fields["cwd"].(string); ok {
+			s.Cwd = v
+		}
 		if v, ok := fields["url"].(string); ok {
 			s.URL = v
 		}
@@ -961,9 +971,23 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 				s.Env[ek] = ev
 			}
 		}
+		if v, ok := tomlMCPEnvVarNames(fields["env_vars"]); ok {
+			s.EnvVars = v
+		}
+		if v, ok := tomlFloat64(fields["startup_timeout_sec"]); ok && v > 0 {
+			s.StartupTimeoutSec = &v
+		}
+		if v, ok := tomlFloat64(fields["tool_timeout_sec"]); ok && v > 0 {
+			s.ToolTimeoutSec = &v
+		}
+		if v, ok := tomlStringSlice(fields["enabled_tools"]); ok {
+			s.EnabledTools = v
+		}
+		if v, ok := tomlStringSlice(fields["disabled_tools"]); ok {
+			s.DisabledTools = v
+		}
 		cfg.MCPServers[srvName] = s
 	}
-
 	cfg.Layers = append(cfg.Layers, layer)
 }
 
@@ -1298,5 +1322,50 @@ func tomlStringMap(v any) (map[string]string, bool) {
 		return out, true
 	default:
 		return nil, false
+	}
+}
+
+// tomlMCPEnvVarNames parses Codex's `env_vars` array, which may contain either
+// plain variable names or inline tables `{ name = "FOO", source = "local" }`
+// (codex-rs/config/src/mcp_types.rs:101-139, rmcp-client/src/utils.rs:90-101).
+// Entries with source = "remote" are skipped for local stdio MCP servers.
+func tomlMCPEnvVarNames(v any) ([]string, bool) {
+	if ss, ok := tomlStringSlice(v); ok {
+		return ss, true
+	}
+	arr, ok := v.([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, 0, len(arr))
+	for _, el := range arr {
+		switch item := el.(type) {
+		case string:
+			if item != "" {
+				out = append(out, item)
+			}
+		case map[string]any:
+			name, _ := item["name"].(string)
+			src, _ := item["source"].(string)
+			if name != "" && src != "remote" {
+				out = append(out, name)
+			}
+		}
+	}
+	return out, true
+}
+
+func tomlFloat64(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int64:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case uint64:
+		return float64(n), true
+	default:
+		return 0, false
 	}
 }

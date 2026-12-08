@@ -3,8 +3,11 @@ package pigcodex
 import (
 	"os"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/MichaelKinsy/PiG/extensions/sdk"
 )
 
 // ShellEnvironmentPolicyInherit controls the starting environment set for
@@ -251,6 +254,98 @@ func BuildMCPEnvFromPairs(environ []string, extraEnv map[string]string, allowEnv
 		envMap[k] = v
 	}
 	return envMapToSortedSlice(envMap)
+}
+
+// BuildMCPEnvOrdered builds the filtered MCP environment as sorted key/value
+// pairs ready for sdk.McpServerConfig.Env with InheritEnv=false
+// (codex-rs/rmcp-client/src/utils.rs:16-59, 163-179).
+func BuildMCPEnvOrdered(environ []string, extraEnv map[string]string, allowEnvVars []string, isWindows bool) *sdk.OrderedStrings {
+	pairs := BuildMCPEnvFromPairs(environ, extraEnv, allowEnvVars, isWindows)
+	if len(pairs) == 0 {
+		return nil
+	}
+	kv := make([]string, 0, len(pairs)*2)
+	for _, pair := range pairs {
+		eq := strings.IndexByte(pair, '=')
+		if eq <= 0 {
+			continue
+		}
+		kv = append(kv, pair[:eq], pair[eq+1:])
+	}
+	if len(kv) == 0 {
+		return nil
+	}
+	return sdk.NewOrderedStrings(kv...)
+}
+
+// BuildSDKMcpServerConfig converts a Codex MCPServerConfig into a PiG SDK
+// McpServerConfig.
+//   - `enabled = false` skips registration (codex-rs/codex-mcp/src/connection_manager.rs:473,531).
+//   - Stdio servers set InheritEnv=false and supply Codex's filtered environment
+//     (DEFAULT_ENV_VARS + env_vars + env, minus NON_INHERITABLE_ENV_VARS) per
+//     codex-rs/rmcp-client/src/utils.rs:16-59,163-179.
+//   - `tool_timeout_sec` maps to `McpServerConfig.Timeout` (connection_manager.rs:609-613).
+//   - `enabled_tools` / `disabled_tools` map to `ToolExposure` (codex-mcp/src/tools.rs:84-120:
+//     disabled wins over enabled; when enabled_tools is set, unlisted tools are hidden).
+//   - `startup_timeout_sec` has no separate field in PiG's `sdk.McpServerConfig` and is not ported.
+func BuildSDKMcpServerConfig(srv MCPServerConfig, environ []string, isWindows bool) (sdk.McpServerConfig, bool) {
+	if srv.Enabled != nil && !*srv.Enabled {
+		return sdk.McpServerConfig{}, false
+	}
+	var out sdk.McpServerConfig
+	switch {
+	case strings.TrimSpace(srv.Command) != "":
+		inheritFalse := false
+		out = sdk.McpServerConfig{
+			Type:       "stdio",
+			Command:    srv.Command,
+			Args:       slices.Clone(srv.Args),
+			Cwd:        srv.Cwd,
+			Env:        BuildMCPEnvOrdered(environ, srv.Env, srv.EnvVars, isWindows),
+			InheritEnv: &inheritFalse,
+		}
+	case strings.TrimSpace(srv.URL) != "":
+		out = sdk.McpServerConfig{
+			Type: "http",
+			URL:  srv.URL,
+		}
+	default:
+		return sdk.McpServerConfig{}, false
+	}
+	if srv.ToolTimeoutSec != nil && *srv.ToolTimeoutSec > 0 {
+		t := *srv.ToolTimeoutSec
+		out.Timeout = &t
+	}
+	if len(srv.DisabledTools) > 0 || len(srv.EnabledTools) > 0 {
+		// PiG matches ToolExposure patterns in insertion order (first match wins):
+		// disabled_tools first -> hidden; enabled_tools next -> direct; if enabled_tools
+		// is set, catch-all "*" -> hidden (matches ToolFilter in codex-mcp/src/tools.rs:84-120).
+		var kv []string
+		seen := make(map[string]struct{}, len(srv.DisabledTools)+len(srv.EnabledTools))
+		for _, name := range srv.DisabledTools {
+			if name != "" {
+				if _, dup := seen[name]; !dup {
+					seen[name] = struct{}{}
+					kv = append(kv, name, string(sdk.McpExposureHidden))
+				}
+			}
+		}
+		for _, name := range srv.EnabledTools {
+			if name != "" {
+				if _, dup := seen[name]; !dup {
+					seen[name] = struct{}{}
+					kv = append(kv, name, string(sdk.McpExposureDirect))
+				}
+			}
+		}
+		if len(srv.EnabledTools) > 0 {
+			kv = append(kv, "*", string(sdk.McpExposureHidden))
+		}
+		if len(kv) > 0 {
+			out.ToolExposure = sdk.NewOrderedExposures(kv...)
+		}
+	}
+	return out, true
 }
 
 // ScrubHelperEnv returns a clean environment for internal helper subprocesses

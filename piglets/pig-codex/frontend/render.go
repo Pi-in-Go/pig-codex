@@ -5,6 +5,7 @@ import (
 	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
 	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -1725,7 +1726,7 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 		editor = &fe.Editor{Placeholder: "Ask PiG-Codex to do anything", Sendable: true}
 	}
 
-	isApprovalModal := selector != nil && (isCodexApprovalSelector(*selector) || isCodexBorderlessPicker(*selector) || isCodexModelSelector(*selector) || isCodexThemeSelector(*selector) || isCodexStatusSelector(*selector) || isCodexStatuslineSelector(*selector) || isCodexPluginsSelector(*selector) || isCodexWarningsSelector(*selector))
+	isApprovalModal := s.warningsOpen || (selector != nil && (isCodexApprovalSelector(*selector) || isCodexBorderlessPicker(*selector) || isCodexModelSelector(*selector) || isCodexThemeSelector(*selector) || isCodexStatusSelector(*selector) || isCodexStatuslineSelector(*selector) || isCodexPluginsSelector(*selector) || isCodexWarningsSelector(*selector) || isCodexConfigSelector(*selector)))
 	composerHasText := editor != nil && editor.Text != ""
 	composerShellMode := editor != nil && strings.HasPrefix(editor.Text, "!")
 	composerPopupOpen := editor != nil && (editor.Autocomplete != nil && len(editor.Autocomplete.Items) > 0 || (strings.HasPrefix(editor.Text, "/") && len(dockBelow) > 0) || (strings.Contains(editor.Text, "@") && len(dockBelow) > 0))
@@ -1752,6 +1753,8 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 	primaryCursorRow, primaryCursorCol := -1, -1
 	primaryShowCursor := false
 	switch {
+	case s.warningsOpen:
+		primary = s.renderWarningsViewLocked(nil, cols, availForDock)
 	case selector != nil:
 		maxSelRows := max(3, min(availForDock, rows-statusRows))
 		primary = s.renderSelectorLocked(*selector, cols, maxSelRows)
@@ -1767,14 +1770,8 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 	var prefix []string
 	remaining := rows - statusRows - len(primary)
 
-	// Interactive drawers above composer (Warnings via F2, Shortcuts via ?).
-	if s.warningsOpen && remaining >= 3 {
-		drawer := s.renderWarningsDrawerLocked(cols, min(remaining, 8))
-		if len(drawer) > 0 && len(drawer) <= remaining {
-			prefix = append(prefix, drawer...)
-			remaining -= len(drawer)
-		}
-	} else if s.shortcutsOpen && remaining >= 3 {
+	// Interactive drawers above composer (Shortcuts via ?).
+	if !s.warningsOpen && s.shortcutsOpen && remaining >= 3 {
 		maxDrawer := min(remaining, 16)
 		if rows <= 24 {
 			maxDrawer = min(remaining, 11)
@@ -2299,15 +2296,20 @@ func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, c
 	body := make([]string, 0, maxBodyRows)
 
 	if ed.Text == "" {
+		_, diffSplit := s.activeDiffSelectorLocked()
+		unfocused := s.agentsOpen || diffSplit
 		ph := ed.Placeholder
 		if ph == "" || strings.Contains(ph, "Ask Codex") {
 			ph = "Ask PiG-Codex to do anything"
+		}
+		if unfocused {
+			ph = ""
 		}
 		truncPh := tui.TruncateToWidth(ph, textAvail, "…", false)
 		body = append(body, s.renderShadedBandRow(cols, pal.bgComposer, promptStyle, promptGlyph, ansiDim+pal.fgMuted, truncPh))
 		cursorRow = 1
 		cursorCol = promptW
-		showCursor = ed.Sendable
+		showCursor = ed.Sendable && !unfocused
 	} else {
 		rawLines := strings.Split(ed.Text, "\n")
 		curLineIdx, curColUTF16 := cursorLineAndCol(ed.Text, ed.Cursor)
@@ -2866,7 +2868,7 @@ func (s *codexSession) renderStatusCardSelectorLocked(sel fe.Selector, cols, max
 	for _, it := range sel.Items {
 		out = append(out, clampLineWidth("  "+s.style(pal.fgPrimary, it.Label), cols))
 	}
-	out = append(out, "", "", "", clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "←/→ tabs · ↑/↓/j/k select · c copy all · esc close"), cols), "")
+	out = append(out, "", "", "", "", clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "←/→ tabs · ↑/↓/j/k select · c copy all · esc close"), cols), "")
 	if len(out) > maxRows && maxRows > 0 {
 		out = out[:maxRows]
 	}
@@ -2943,7 +2945,7 @@ func (s *codexSession) renderDiffSidePaneLocked(sel fe.Selector, width, rows int
 	// Row 0 header: " Diff       ×  ...  +  ›"
 	leftHdr := " " + s.style(pal.fgPrimary+ansiBold, "Diff") + "       " + s.style(pal.fgMuted, "×")
 	rightHdr := s.style(pal.fgMuted, "+  ›")
-	gap := width - tui.VisibleWidth(leftHdr) - tui.VisibleWidth(rightHdr) - 1
+	gap := width - tui.VisibleWidth(leftHdr) - tui.VisibleWidth(rightHdr) - 2
 	if gap < 1 {
 		out[0] = clampLineWidth(leftHdr, width)
 	} else {
@@ -3051,19 +3053,90 @@ func (s *codexSession) renderFolderTrustScreenLocked(sel fe.Selector, cols, rows
 	return out
 }
 
-// centerTruncatePath mirrors codex-rs/tui/src/text_formatting.rs center_truncate_path.
+// centerTruncatePath mirrors codex-rs/tui/src/text_formatting.rs:107-315 center_truncate_path:
+// truncates by path segments keeping leading and trailing segments with a single '…'
+// segment between them whenever possible.
 func centerTruncatePath(path string, maxWidth int) string {
-	if maxWidth <= 0 || tui.VisibleWidth(path) <= maxWidth {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if tui.VisibleWidth(path) <= maxWidth {
 		return path
 	}
 	if maxWidth <= 3 {
 		return tui.TruncateToWidth(path, maxWidth, "", false)
 	}
+	sep := string(os.PathSeparator)
+	if !strings.Contains(path, sep) && strings.Contains(path, "/") {
+		sep = "/"
+	}
+	if strings.Contains(path, sep) {
+		hasLeading := strings.HasPrefix(path, sep)
+		trimmed := strings.Trim(path, sep)
+		rawSegs := strings.Split(trimmed, sep)
+		segs := make([]string, 0, len(rawSegs))
+		for _, seg := range rawSegs {
+			if seg != "" {
+				segs = append(segs, seg)
+			}
+		}
+		n := len(segs)
+		if n >= 3 {
+			assemble := func(left, right int) string {
+				var b strings.Builder
+				if hasLeading {
+					b.WriteString(sep)
+				}
+				for i := range left {
+					if i > 0 {
+						b.WriteString(sep)
+					}
+					b.WriteString(segs[i])
+				}
+				if left+right < n {
+					if left > 0 {
+						b.WriteString(sep)
+					}
+					b.WriteString("…")
+				}
+				for i := n - right; i < n; i++ {
+					if b.Len() > 0 && !strings.HasSuffix(b.String(), sep) {
+						b.WriteString(sep)
+					}
+					b.WriteString(segs[i])
+				}
+				return b.String()
+			}
+			// Upstream prioritizes keeping >= min(2, n-1) trailing segments, then
+			// maximizing left segments, then right segments (text_formatting.rs:197-220).
+			desiredSuffix := min(2, n-1)
+			type pair struct{ l, r int }
+			var prio, fallback []pair
+			for l := n; l >= 1; l-- {
+				minR := 1
+				if l == n {
+					minR = 0
+				}
+				for r := n - l; r >= minR; r-- {
+					if r >= desiredSuffix {
+						prio = append(prio, pair{l, r})
+					} else {
+						fallback = append(fallback, pair{l, r})
+					}
+				}
+			}
+			for _, p := range append(prio, fallback...) {
+				cand := assemble(p.l, p.r)
+				if tui.VisibleWidth(cand) <= maxWidth {
+					return cand
+				}
+			}
+		}
+	}
 	runes := []rune(path)
 	if len(runes) <= maxWidth {
 		return path
 	}
-	// Keep start and end with '…' in the middle.
 	leftLen := (maxWidth - 1) / 2
 	rightLen := maxWidth - 1 - leftLen
 	return string(runes[:leftLen]) + "…" + string(runes[len(runes)-rightLen:])
@@ -3112,34 +3185,91 @@ func (s *codexSession) renderPluginsSelectorLocked(sel fe.Selector, cols, maxRow
 }
 
 // renderWarningsSelectorLocked renders upstream Codex's Warnings overlay panel
-// (codex-rs/tui/src/bottom_pane/warnings_view_render.rs:19-105).
+// (codex-rs/tui/src/bottom_pane/warnings_view_render.rs:17-105).
 func (s *codexSession) renderWarningsSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
+	return s.renderWarningsViewLocked(&sel, cols, maxRows)
+}
+
+// renderWarningsViewLocked renders the 12-row bottom-pane Warnings view shared
+// by `/warnings` and `F2` (codex-rs/tui/src/bottom_pane/warnings_view_render.rs:17-105).
+func (s *codexSession) renderWarningsViewLocked(sel *fe.Selector, cols, maxRows int) []string {
 	pal := s.paletteLocked()
 	warns := s.activeWarningsLocked()
 	total := len(warns)
-	if total == 0 && len(sel.Items) > 0 && sel.Items[0].Label != "No warnings" {
+	if total == 0 && sel != nil && len(sel.Items) > 0 && sel.Items[0].Label != "No warnings" {
 		total = len(sel.Items)
+	}
+	idx := s.warningIndex
+	if idx < 0 || idx >= total {
+		idx = 0
 	}
 	header := "Warnings"
 	if total > 0 {
-		header = fmt.Sprintf("Warnings · 1 of %d", total)
+		header = fmt.Sprintf("Warnings · %d of %d · Startup", idx+1, total)
 	}
+	const contentRows = 10 // WARNING_PANEL_CONTENT_ROWS (warnings_view_render.rs:17)
+	panelHeight := contentRows + 2
+	if maxRows > 0 && panelHeight > maxRows {
+		panelHeight = max(3, maxRows)
+	}
+	out := make([]string, 0, panelHeight)
+	out = append(out, clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, header), cols))
+	if panelHeight > 3 {
+		out = append(out, "")
+	}
+	var bodyLines []string
+	if len(warns) > 0 {
+		bodyLines = tui.WrapTextWithAnsi(warns[idx], max(4, cols-4))
+	} else if sel != nil && len(sel.Items) > 0 {
+		bodyLines = tui.WrapTextWithAnsi(sel.Items[0].Label, max(4, cols-4))
+	} else {
+		bodyLines = []string{"No warnings"}
+	}
+	bodyBudget := max(1, panelHeight-3)
+	for i := range bodyBudget {
+		if i < len(bodyLines) {
+			style := pal.fgPrimary
+			if total == 0 {
+				style = pal.fgSubtle
+			}
+			out = append(out, clampLineWidth("  "+s.style(style, bodyLines[i]), cols))
+		} else {
+			out = append(out, "")
+		}
+	}
+	footerHint := "k keep & next · esc dismiss & close · ⌃o copy"
+	if total > 1 {
+		footerHint = "k keep & next · esc dismiss & close · ⌃o copy · ←/→ warning"
+	}
+	out = append(out, clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, footerHint), cols))
+	return out
+}
+
+func isCodexConfigSelector(sel fe.Selector) bool {
+	t := strings.TrimSpace(sel.Title)
+	return t == "Configuration" || strings.HasPrefix(t, "Configuration\n")
+}
+
+// renderConfigSelectorLocked renders upstream Codex's /config panel
+// (codex-rs/tui/src/config_panel/render.rs:424-464).
+func (s *codexSession) renderConfigSelectorLocked(sel fe.Selector, cols, maxRows int) []string {
+	pal := s.paletteLocked()
 	out := []string{
-		clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, header), cols),
+		clampLineWidth("  "+s.style(pal.fgPrimary+ansiBold, "Configuration"), cols),
+		clampLineWidth("  "+s.style(pal.fgSubtle, "Changes save automatically"), cols),
+		"",
+		clampLineWidth("   "+s.style(pal.fgPrimary+ansiBold, "Appearance"), cols),
 		"",
 	}
-	if len(warns) > 0 {
-		for _, wl := range tui.WrapTextWithAnsi(warns[0], max(4, cols-4)) {
-			out = append(out, clampLineWidth("  "+s.style(pal.fgPrimary, wl), cols))
+	for i, it := range sel.Items {
+		selected := (sel.Selected != "" && it.ID == sel.Selected) || (sel.Selected == "" && i == 0)
+		if selected {
+			out = append(out, clampLineWidth(s.style(pal.fgAccent+ansiBold, "› ")+s.style(pal.fgPrimary+ansiBold, it.Label), cols))
+		} else {
+			out = append(out, clampLineWidth("  "+s.style(pal.fgPrimary, it.Label), cols))
 		}
-	} else if len(sel.Items) > 0 {
-		for _, wl := range tui.WrapTextWithAnsi(sel.Items[0].Label, max(4, cols-4)) {
-			out = append(out, clampLineWidth("  "+s.style(pal.fgPrimary, wl), cols))
-		}
-	} else {
-		out = append(out, clampLineWidth("  "+s.style(pal.fgSubtle, "No warnings"), cols))
 	}
-	out = append(out, "", clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "k keep & next · esc dismiss & close"), cols))
+	out = append(out, "", clampLineWidth("  "+s.style(ansiDim+pal.fgMuted, "enter open · esc close"), cols))
 	if len(out) > maxRows && maxRows > 0 {
 		out = out[:maxRows]
 	}
@@ -3394,6 +3524,9 @@ func (s *codexSession) renderSelectorLocked(sel fe.Selector, cols, maxRows int) 
 	if isCodexWarningsSelector(sel) {
 		return s.renderWarningsSelectorLocked(sel, cols, maxRows)
 	}
+	if isCodexConfigSelector(sel) {
+		return s.renderConfigSelectorLocked(sel, cols, maxRows)
+	}
 	if isCodexApprovalSelector(sel) || isCodexBorderlessPicker(sel) {
 		return s.renderApprovalSelectorLocked(sel, cols, maxRows)
 	}
@@ -3639,9 +3772,10 @@ func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working, co
 	line1Text := "  " + strings.Join(segments, " · ")
 	line1 := s.style(pal.fgMuted, tui.TruncateToWidth(line1Text, cols, "…", false))
 	warns := s.activeWarningsLocked()
-	if s.agentsOpen {
-		// Upstream shows only the statusline row in the unfocused right pane while
-		// Command Center owns focus (agent_center/render.rs).
+	_, diffSplit := s.activeDiffSelectorLocked()
+	if s.agentsOpen || (diffSplit && cols >= commandCenterMinSplitCols-46) {
+		// Upstream shows only the statusline row in the unfocused main pane while
+		// Command Center or the right-docked Diff pane owns focus.
 		return []string{line1, ""}
 	}
 	if (composerPopupOpen || (composerHasText && !composerShellMode)) && working == nil && len(warns) == 0 && !s.codexState.PlanMode {

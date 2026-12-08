@@ -12,10 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MichaelKinsy/PiG/extensions/sdk"
 )
 
 // ── Test 1: Read-only ~/.codex/config.toml drop-in (SHA256 unchanged!) ───────
@@ -396,30 +399,33 @@ type wireEnvelope struct {
 }
 
 type testHost struct {
-	t               *testing.T
-	conn            net.Conn
-	writeMu         sync.Mutex
-	mu              sync.Mutex
-	handlers        map[string]int
-	commands        []string
-	statuses        map[string]string
-	messages        []string
-	outputs         []string
-	userMessages    []string
-	notifies        []string
-	confirmPrompts  []string
-	selectQueue     []any
-	selectCalls     int
-	lastSelectTitle string
-	inputQueue      []any
-	confirmResult   bool
-	thinkingLevels  []string
-	resolvedModels  []string
-	resolveModelErr string
-	shutdownCalled  bool
-	newSessionCalls int
-	respCh          map[string]chan wireEnvelope
-	done            chan struct{}
+	t                *testing.T
+	conn             net.Conn
+	writeMu          sync.Mutex
+	mu               sync.Mutex
+	handlers         map[string]int
+	commands         []string
+	statuses         map[string]string
+	messages         []string
+	outputs          []string
+	userMessages     []string
+	notifies         []string
+	confirmPrompts   []string
+	selectQueue      []any
+	selectCalls      int
+	lastSelectTitle  string
+	inputQueue       []any
+	confirmResult    bool
+	thinkingLevels   []string
+	resolvedModels   []string
+	resolveModelErr  string
+	shutdownCalled   bool
+	newSessionCalls  int
+	mcpRegistered    map[string]sdk.McpServerConfig
+	mcpRegisterLog   []string
+	mcpUnregisterLog []string
+	respCh           map[string]chan wireEnvelope
+	done             chan struct{}
 }
 
 func startExtensionHarness(t *testing.T, cwd string) (*testHost, func()) {
@@ -440,12 +446,13 @@ func startExtensionHarnessMode(t *testing.T, cwd, mode string, hasUI bool) (*tes
 	}()
 
 	h := &testHost{
-		t:        t,
-		conn:     hostConn,
-		handlers: map[string]int{},
-		statuses: map[string]string{},
-		respCh:   map[string]chan wireEnvelope{},
-		done:     make(chan struct{}),
+		t:             t,
+		conn:          hostConn,
+		handlers:      map[string]int{},
+		statuses:      map[string]string{},
+		mcpRegistered: map[string]sdk.McpServerConfig{},
+		respCh:        map[string]chan wireEnvelope{},
+		done:          make(chan struct{}),
 	}
 
 	// Read initial register frame and record event handler IDs.
@@ -501,12 +508,14 @@ func startExtensionHarnessMode(t *testing.T, cwd, mode string, hasUI bool) (*tes
 					ch <- env
 				}
 			case "call":
-				var cm struct {
-					Method string         `json:"method"`
-					Args   map[string]any `json:"args"`
+				var rawCM struct {
+					Method string          `json:"method"`
+					Args   json.RawMessage `json:"args"`
 				}
-				_ = json.Unmarshal(env.Call, &cm)
-				h.handleHostCall(env.ID, cm.Method, cm.Args)
+				_ = json.Unmarshal(env.Call, &rawCM)
+				var argsMap map[string]any
+				_ = json.Unmarshal(rawCM.Args, &argsMap)
+				h.handleHostCallRaw(env.ID, rawCM.Method, argsMap, rawCM.Args)
 			case "notify":
 				var nm struct {
 					Method string         `json:"method"`
@@ -544,7 +553,7 @@ func startExtensionHarnessMode(t *testing.T, cwd, mode string, hasUI bool) (*tes
 	return h, cleanup
 }
 
-func (h *testHost) handleHostCall(id, method string, args map[string]any) {
+func (h *testHost) handleHostCallRaw(id, method string, args map[string]any, rawArgs json.RawMessage) {
 	var result any = map[string]any{"ok": true}
 	switch method {
 	case "ui.setStatus":
@@ -680,10 +689,43 @@ func (h *testHost) handleHostCall(id, method string, args map[string]any) {
 		result = map[string]any{"messages": []string{}}
 	case "getFollowUpMessages":
 		result = map[string]any{"messages": []string{}}
+	case "registerMcpServer":
+		var decl struct {
+			Name   string              `json:"name"`
+			Config sdk.McpServerConfig `json:"config"`
+		}
+		_ = json.Unmarshal(rawArgs, &decl)
+		h.mu.Lock()
+		h.mcpRegistered[decl.Name] = decl.Config
+		h.mcpRegisterLog = append(h.mcpRegisterLog, decl.Name)
+		servers := h.mcpServersPayloadLocked()
+		h.mu.Unlock()
+		result = map[string]any{"servers": servers}
+	case "unregisterMcpServer":
+		name, _ := args["name"].(string)
+		h.mu.Lock()
+		delete(h.mcpRegistered, name)
+		h.mcpUnregisterLog = append(h.mcpUnregisterLog, name)
+		servers := h.mcpServersPayloadLocked()
+		h.mu.Unlock()
+		result = map[string]any{"servers": servers}
 	}
 	raw, _ := json.Marshal(result)
 	cr, _ := json.Marshal(map[string]any{"result": json.RawMessage(raw)})
 	h.writeFrame(wireEnvelope{Type: "call_result", ID: id, CallResult: cr})
+}
+
+func (h *testHost) mcpServersPayloadLocked() []map[string]any {
+	names := make([]string, 0, len(h.mcpRegistered))
+	for n := range h.mcpRegistered {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]map[string]any, 0, len(names))
+	for _, n := range names {
+		out = append(out, map[string]any{"name": n, "config": h.mcpRegistered[n]})
+	}
+	return out
 }
 
 func (h *testHost) sendRequest(id string, req map[string]any) map[string]any {

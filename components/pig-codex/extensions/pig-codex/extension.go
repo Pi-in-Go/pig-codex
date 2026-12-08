@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -126,6 +127,7 @@ type codexRuntime struct {
 	shutdown        bool
 	probeCancel     context.CancelFunc
 	probeWg         sync.WaitGroup
+	registeredMCP   map[string]struct{}
 }
 
 func newCodexRuntime() *codexRuntime {
@@ -187,13 +189,22 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 				// and leave the decision unstored (or quit if requested).
 			}
 		}
+		hostModel := strings.TrimSpace(ctx.Model())
 		if cfg.ModelExplicit && strings.TrimSpace(cfg.Model) != "" {
-			if ok, err := ctx.SetModelNamed(cfg.Model); err != nil {
+			// Skip redundant SetModelNamed when the host already activated the same model id
+			// (e.g. CLI `--model stub/stub-codex` matching config `model = "stub-codex"`).
+			hostShort := hostModel
+			if idx := strings.LastIndex(hostShort, "/"); idx >= 0 {
+				hostShort = hostShort[idx+1:]
+			}
+			if hostModel == cfg.Model || hostShort == cfg.Model {
+				cfg.Model = hostModel
+			} else if ok, err := ctx.SetModelNamed(cfg.Model); err != nil {
 				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("could not apply configured model %q: %v", cfg.Model, err))
 			} else if !ok {
 				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("configured model %q could not be activated (missing provider auth or catalog entry)", cfg.Model))
 			}
-		} else if hostModel := strings.TrimSpace(ctx.Model()); hostModel != "" {
+		} else if hostModel != "" {
 			cfg.Model = hostModel
 		}
 		if cfg.EffortExplicit && cfg.Effort != "" {
@@ -228,6 +239,7 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 			}
 			s.approvals.loadRulesFromFile(rulesPath)
 		}
+		s.syncCodexMCPServers(ctx, cfg.MCPServers)
 		s.publishState(ctx)
 		s.triggerGitProbe(ctx)
 		return nil, nil
@@ -576,6 +588,10 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		return s.cmdClear(ctx)
 	})
 
+	ext.Command("config", "configure Codex preferences", func(ctx sdk.Context, args string) error {
+		return s.cmdConfig(ctx, args)
+	})
+
 	// Codex slash commands whose underlying subsystems are not implemented in pig-codex:
 	// register them so typing them prints an honest notice instead of sending raw text to the model.
 	for _, unsupported := range []struct {
@@ -586,7 +602,6 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		{"keymap", "remap TUI shortcuts", "pig-codex does not provide /keymap (configurable TUI keymaps are not supported)."},
 		{"hooks", "view and manage lifecycle hooks", "pig-codex does not provide /hooks (lifecycle hooks are not supported)."},
 		{"experimental", "toggle experimental features", "pig-codex does not provide /experimental (experimental feature flags are not supported)."},
-		{"config", "configure Codex preferences", "pig-codex does not provide /config (use /debug-config, /permissions, /statusline, /theme, or /effort)."},
 		{"memories", "configure memory use and generation", "pig-codex does not provide /memories (server-side memories are not supported)."},
 		{"feedback", "send logs to maintainers", "pig-codex does not provide /feedback (OpenAI feedback uploads are not supported)."},
 		{"vim", "toggle Vim mode for the composer", "pig-codex does not provide /vim (Vim modal editing is not supported)."},
@@ -760,6 +775,46 @@ func (s *codexRuntime) publishState(ctx sdk.Context) {
 		return
 	}
 	ctx.SetStatus(statusKey, statusPrefix+string(raw))
+}
+
+// syncCodexMCPServers registers Codex-configured `[mcp_servers.<name>]` entries
+// with PiG's built-in MCP host. Stdio servers always set InheritEnv=false and
+// pass Codex's filtered environment (codex-rs/rmcp-client/src/utils.rs:16-59, 163-179).
+func (s *codexRuntime) syncCodexMCPServers(ctx sdk.Context, servers map[string]MCPServerConfig) {
+	s.mu.Lock()
+	prev := s.registeredMCP
+	next := make(map[string]struct{}, len(servers))
+	s.mu.Unlock()
+
+	names := make([]string, 0, len(servers))
+	for name := range servers {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	environ := os.Environ()
+	isWin := runtime.GOOS == "windows"
+	for _, name := range names {
+		sdkCfg, ok := BuildSDKMcpServerConfig(servers[name], environ, isWin)
+		if !ok {
+			continue
+		}
+		if err := ctx.RegisterMcpServer(name, sdkCfg); err != nil {
+			s.mu.Lock()
+			s.cfg.Warnings = append(s.cfg.Warnings, fmt.Sprintf("mcp_servers.%s: %v", name, err))
+			s.mu.Unlock()
+			continue
+		}
+		next[name] = struct{}{}
+	}
+	for oldName := range prev {
+		if _, kept := next[oldName]; !kept {
+			ctx.UnregisterMcpServer(oldName)
+		}
+	}
+	s.mu.Lock()
+	s.registeredMCP = next
+	s.mu.Unlock()
 }
 
 func (s *codexRuntime) syncHostModel(ctx sdk.Context) {
@@ -1633,24 +1688,27 @@ func (s *codexRuntime) cmdPlan(ctx sdk.Context, args string) error {
 		s.mu.Lock()
 		s.planMode = !s.planMode
 		enabled := s.planMode
+		model := s.cfg.Model
+		effort := string(s.cfg.Effort)
 		s.mu.Unlock()
 		s.publishState(ctx)
-		if enabled {
-			return sendCommandOutput(ctx, "Plan mode enabled.")
-		}
-		return sendCommandOutput(ctx, "Plan mode disabled.")
+		return sendCommandOutput(ctx, formatCollaborationModeChangeMessage(model, effort, enabled))
 	case "on":
 		s.mu.Lock()
 		s.planMode = true
+		model := s.cfg.Model
+		effort := string(s.cfg.Effort)
 		s.mu.Unlock()
 		s.publishState(ctx)
-		return sendCommandOutput(ctx, "Plan mode enabled.")
+		return sendCommandOutput(ctx, formatCollaborationModeChangeMessage(model, effort, true))
 	case "off":
 		s.mu.Lock()
 		s.planMode = false
+		model := s.cfg.Model
+		effort := string(s.cfg.Effort)
 		s.mu.Unlock()
 		s.publishState(ctx)
-		return sendCommandOutput(ctx, "Plan mode disabled.")
+		return sendCommandOutput(ctx, formatCollaborationModeChangeMessage(model, effort, false))
 	case "clear":
 		s.mu.Lock()
 		s.plan = nil
@@ -1680,6 +1738,30 @@ func (s *codexRuntime) cmdPlan(ctx sdk.Context, args string) error {
 		}
 		return nil
 	}
+}
+
+// formatCollaborationModeChangeMessage mirrors codex-rs/tui/src/chatwidget/settings.rs:809-821:
+// "Model changed to <model> <effort> for Plan mode." / "Model changed to <model> <effort> for Default mode."
+func formatCollaborationModeChangeMessage(model, effort string, planMode bool) string {
+	m := strings.TrimSpace(model)
+	if idx := strings.LastIndex(m, "/"); idx >= 0 && idx+1 < len(m) {
+		m = m[idx+1:]
+	}
+	modeName := "Default"
+	if planMode {
+		modeName = "Plan"
+	}
+	if m == "" {
+		if planMode {
+			return "Plan mode enabled."
+		}
+		return "Plan mode disabled."
+	}
+	eff := strings.TrimSpace(effort)
+	if eff == "" || eff == string(EffortNone) {
+		eff = "default"
+	}
+	return fmt.Sprintf("Model changed to %s %s for %s mode.", m, eff, modeName)
 }
 
 func (s *codexRuntime) cmdWarnings(ctx sdk.Context, args string) error {
@@ -1982,9 +2064,9 @@ func (s *codexRuntime) cmdDebugConfig(ctx sdk.Context) error {
 			case "project-codex":
 				name = "project"
 			}
-			fmt.Fprintf(&b, "  %d. %s (%s) (enabled)\n", idx, name, l.Path)
+			fmt.Fprintf(&b, "   %d. %s (%s) (enabled)\n", idx, name, l.Path)
 			if l.Warning != "" {
-				fmt.Fprintf(&b, "     reason: %s\n", l.Warning)
+				fmt.Fprintf(&b, "      reason: %s\n", l.Warning)
 			}
 			idx++
 		}
@@ -2000,6 +2082,36 @@ func (s *codexRuntime) cmdDebugConfig(ctx sdk.Context) error {
 		}
 	}
 	return sendCommandOutput(ctx, strings.TrimRight(b.String(), "\n"))
+}
+
+// cmdConfig opens Codex's interactive Configuration panel
+// (codex-rs/tui/src/config_panel/mod.rs:293-346, render.rs:424-464), backed by
+// real sub-editors (/theme, /statusline, /title).
+func (s *codexRuntime) cmdConfig(ctx sdk.Context, _ string) error {
+	if !ctx.HasUI() {
+		st := s.snapshotState()
+		return sendCommandOutput(ctx, fmt.Sprintf("Configuration: model=%s effort=%s permissions=%s statusline=%s", st.Model, st.Effort, st.Permissions, strings.Join(st.Statusline, ",")))
+	}
+	themeLabel := "Automatic"
+	opts := []string{
+		fmt.Sprintf("%-22s  %-19s  %s", "Theme", themeLabel+" ›", "Choose a syntax color palette with a live preview"),
+		fmt.Sprintf("%-22s  %-19s  %s", "Status line display", "Configure ›", "Choose and reorder the information below the composer"),
+		fmt.Sprintf("%-22s  %-19s  %s", "Terminal title display", "Configure ›", "Choose and reorder the information in your terminal tab or window title"),
+	}
+	choice, ok, err := ctx.Select("Configuration\nChanges save automatically", opts)
+	if err != nil || !ok {
+		return nil
+	}
+	picked := strings.TrimSpace(fmt.Sprint(choice))
+	switch {
+	case strings.HasPrefix(picked, "Theme"):
+		return s.cmdTheme(ctx, "")
+	case strings.HasPrefix(picked, "Status line display"):
+		return s.cmdStatusline(ctx, "")
+	case strings.HasPrefix(picked, "Terminal title display"):
+		return s.cmdTitle(ctx, "")
+	}
+	return nil
 }
 
 func (s *codexRuntime) cmdHelp(ctx sdk.Context) error {

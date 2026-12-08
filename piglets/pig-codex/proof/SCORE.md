@@ -1,4 +1,4 @@
-# Pig-Codex Parity Scoreboard (Pass 27)
+# Pig-Codex Parity Scoreboard (Pass 28)
 
 - **Pass 5 (47 static/picker/slash scenarios)**: 15/47 identical (442 diff lines)
 - **Pass 7 (+12 live-turn & approval scenarios)**: 17/61 identical (497 diff lines)
@@ -21,13 +21,14 @@
 - **Pass 25 (Round 28 go-toml/v2 config reader, Folder access trust prompt, /diff right side pane, Command Center alignment, Esc prompt restore, 8-row slash popup)**: **38/61 identical (181 diff lines) on original 61; 44/92 identical (376 diff lines across 92 scenarios)**
 - **Pass 26 (Round 29 shell_environment_policy + MCP env filtering, secret audit, Codex /model & /theme pickers, slash popup gating analysis)**: **38/61 identical (145 diff lines) on original 61; 44/92 identical (340 diff lines across 92 scenarios)**
 - **Pass 27 (Round 30 refused/unanswered folder-trust audit + `.codex/skills` trust gating, `/status` omitting fake Server row, `/statusline` default `thread-name` + 7-item cap + preview, `/title` subtitle/preview/overflow, `Plan mode (⇧tab to cycle)` footer)**: **40/61 identical (141 diff lines) on original 61; 47/92 identical (330 diff lines across 92 scenarios)**
+- **Pass 28 (Round 31 stdio MCP `InheritEnv=false` + `env_vars` + real-child-process test + PiG pin `e7186534`, segment-aware `centerTruncatePath` + unfocused composer hiding closing `key_agents_left` to 0 diff, Plan mode model-change toast closing `key_plan_shift_tab` to 0 diff, unified 12-row `Warnings · 1 of N · Startup` panel for `/warnings` & `F2`, `/diff` side pane header/footer parity, real `/config` panel)**: **40/61 identical (134 diff lines) on original 61; 49/92 identical (308 diff lines across 92 scenarios)**
 
 Normalization strips ANSI escapes, rule borders, braille welcome art, version/model/tmp-path strings, and measured elapsed durations (`[DUR]`) in `Worked for` lines; elapsed times are measured live, never frozen.
 
 | Group | Scenario | Diff Lines | Status |
 |---|---|---:|---|
 | `pass4` | `cmd_debug_config` | 11 | diff |
-| `pass4` | `cmd_diff` | 11 | diff |
+| `pass4` | `cmd_diff` | 10 | diff |
 | `pass4` | `cmd_init_prefix` | 0 | identical |
 | `pass4` | `cmd_mcp` | 8 | diff |
 | `pass4` | `cmd_model` | 3 | diff |
@@ -46,7 +47,7 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass4` | `cmd_statusline` | 0 | identical |
 | `pass4` | `cmd_stop` | 0 | identical |
 | `pass4` | `cmd_theme` | 17 | diff |
-| `pass4` | `cmd_warnings` | 7 | diff |
+| `pass4` | `cmd_warnings` | 4 | diff |
 | `pass4` | `key_bash_bang` | 0 | identical |
 | `pass4` | `key_mention_at` | 1 | diff |
 | `pass4` | `key_shortcuts_esc` | 0 | identical |
@@ -87,16 +88,16 @@ Normalization strips ANSI escapes, rule borders, braille welcome art, version/mo
 | `pass7` | `turn_two_turns` | 4 | diff |
 | `pass7-80x24` | `full_turn_80x24` | 2 | diff |
 | `pass7-100x30` | `full_turn_100x30` | 3 | diff |
-| `pass17` | `cmd_config` | 12 | diff |
+| `pass17` | `cmd_config` | 7 | diff |
 | `pass17` | `cmd_experimental` | 13 | diff |
 | `pass17` | `cmd_feedback` | 11 | diff |
 | `pass17` | `cmd_hooks` | 15 | diff |
 | `pass17` | `cmd_keymap` | 35 | diff |
 | `pass17` | `cmd_memories` | 9 | diff |
 | `pass17` | `cmd_title` | 0 | identical |
-| `pass17` | `key_agents_left` | 7 | diff |
-| `pass17` | `key_plan_shift_tab` | 3 | diff |
-| `pass17` | `key_warnings_f2` | 7 | diff |
+| `pass17` | `key_agents_left` | 0 | identical |
+| `pass17` | `key_plan_shift_tab` | 0 | identical |
+| `pass17` | `key_warnings_f2` | 4 | diff |
 | `pass22` | `cmd_apps` | 5 | diff |
 | `pass22` | `cmd_clear` | 5 | diff |
 | `pass22` | `cmd_daemon` | 6 | diff |
