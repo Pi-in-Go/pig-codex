@@ -12,13 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // ── Test 1: Read-only ~/.codex/config.toml drop-in (SHA256 unchanged!) ───────
@@ -424,6 +425,11 @@ type testHost struct {
 	mcpRegistered    map[string]sdk.McpServerConfig
 	mcpRegisterLog   []string
 	mcpUnregisterLog []string
+	editorText       string
+	pastedTexts      []string
+	branchEntries    []sdk.BranchEntry
+	completeText     string
+	completeCalls    int
 	respCh           map[string]chan wireEnvelope
 	done             chan struct{}
 }
@@ -657,7 +663,72 @@ func (h *testHost) handleHostCallRaw(id, method string, args map[string]any, raw
 		h.shutdownCalled = true
 		h.mu.Unlock()
 	case "watchSessionLog":
-		result = map[string]any{"entries": []any{}, "entryCount": 0, "hasMore": false, "leafId": ""}
+		cursor := 0
+		if c, ok := args["cursor"].(float64); ok {
+			cursor = int(c)
+		}
+		h.mu.Lock()
+		branch := slices.Clone(h.branchEntries)
+		h.mu.Unlock()
+		if len(branch) == 0 {
+			result = map[string]any{"entries": []any{}, "entryCount": 0, "hasMore": false, "leafId": ""}
+		} else {
+			entries := make([]json.RawMessage, 0, len(branch))
+			var leafID string
+			for i, b := range branch {
+				id := b.ID
+				if id == "" {
+					id = fmt.Sprintf("e-%d", i+1)
+				}
+				parentID := leafID
+				leafID = id
+				var rawEntry []byte
+				if b.Type == "custom_message" {
+					rawEntry, _ = json.Marshal(map[string]any{
+						"type":     "custom_message",
+						"id":       id,
+						"parentId": parentID,
+						"content":  b.Content,
+					})
+				} else {
+					rawEntry, _ = json.Marshal(map[string]any{
+						"type":     "message",
+						"id":       id,
+						"parentId": parentID,
+						"message": map[string]any{
+							"role":    b.Role,
+							"content": b.Content,
+						},
+					})
+				}
+				entries = append(entries, rawEntry)
+			}
+			if cursor < 0 {
+				cursor = 0
+			}
+			if cursor > len(entries) {
+				cursor = len(entries)
+			}
+			result = map[string]any{
+				"entries":    entries[cursor:],
+				"entryCount": len(entries),
+				"hasMore":    false,
+				"leafId":     leafID,
+			}
+		}
+	case "getLeafID":
+		h.mu.Lock()
+		n := len(h.branchEntries)
+		var leaf any
+		if n > 0 {
+			id := h.branchEntries[n-1].ID
+			if id == "" {
+				id = fmt.Sprintf("e-%d", n)
+			}
+			leaf = id
+		}
+		h.mu.Unlock()
+		result = map[string]any{"leafId": leaf}
 	case "getSessionID":
 		result = map[string]any{"sessionId": "test-session-1"}
 	case "getSessionFile":
@@ -689,6 +760,39 @@ func (h *testHost) handleHostCallRaw(id, method string, args map[string]any, raw
 		result = map[string]any{"messages": []string{}}
 	case "getFollowUpMessages":
 		result = map[string]any{"messages": []string{}}
+	case "ui.getEditorText":
+		h.mu.Lock()
+		txt := h.editorText
+		h.mu.Unlock()
+		result = map[string]any{"text": txt}
+	case "ui.setEditorText":
+		txt, _ := args["text"].(string)
+		h.mu.Lock()
+		h.editorText = txt
+		h.mu.Unlock()
+	case "ui.pasteToEditor":
+		txt, _ := args["text"].(string)
+		h.mu.Lock()
+		h.editorText += txt
+		h.pastedTexts = append(h.pastedTexts, txt)
+		h.mu.Unlock()
+	case "getBranch":
+		h.mu.Lock()
+		branch := slices.Clone(h.branchEntries)
+		h.mu.Unlock()
+		result = map[string]any{"branch": branch}
+	case "getModelAuth":
+		result = map[string]any{"auth": map[string]any{"type": "api_key"}}
+	case "complete":
+		h.mu.Lock()
+		h.completeCalls++
+		txt := h.completeText
+		h.mu.Unlock()
+		if txt == "" {
+			result = map[string]any{"error": "offline"}
+		} else {
+			result = map[string]any{"text": txt}
+		}
 	case "registerMcpServer":
 		var decl struct {
 			Name   string              `json:"name"`

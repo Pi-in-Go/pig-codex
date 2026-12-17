@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // Upstream approval option labels from codex-rs/tui/src/bottom_pane/approval_overlay.rs.

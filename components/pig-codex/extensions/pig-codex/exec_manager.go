@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -241,28 +242,7 @@ func (m *execManager) start(ctx context.Context, workdir, command string, yieldM
 	m.mu.Unlock()
 
 	started := time.Now()
-	var innerArgv []string
-	if runtime.GOOS == "windows" {
-		sh := strings.TrimSpace(opt.Shell)
-		if sh == "" {
-			innerArgv = []string{"cmd.exe", "/C", command}
-		} else {
-			innerArgv = []string{sh, "-Command", command}
-		}
-	} else {
-		shell := strings.TrimSpace(opt.Shell)
-		if shell == "" {
-			shell = "/bin/sh"
-			if _, err := os.Stat("/bin/bash"); err == nil {
-				shell = "/bin/bash"
-			}
-		}
-		flag := "-lc"
-		if opt.Login != nil && !*opt.Login {
-			flag = "-c"
-		}
-		innerArgv = []string{shell, flag, command}
-	}
+	innerArgv := resolveExecArgv(runtime.GOOS, opt.Shell, command, opt.Login, defaultUnixShellPath)
 	var (
 		cmd            *exec.Cmd
 		sandboxCleanup func()
@@ -574,6 +554,71 @@ func clampExecYieldDuration(yieldMs int) time.Duration {
 		yieldMs = maxExecYieldTimeMs
 	}
 	return time.Duration(yieldMs) * time.Millisecond
+}
+
+func defaultUnixShellPath() string {
+	if envShell := strings.TrimSpace(os.Getenv("SHELL")); envShell != "" {
+		if _, err := os.Stat(envShell); err == nil {
+			return envShell
+		}
+	}
+	if _, err := os.Stat("/bin/bash"); err == nil {
+		return "/bin/bash"
+	}
+	return "/bin/sh"
+}
+
+func detectShellType(shellPath string) string {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(shellPath)))
+	base = strings.TrimSuffix(base, ".exe")
+	switch base {
+	case "bash":
+		return "bash"
+	case "zsh":
+		return "zsh"
+	case "sh", "ash", "dash":
+		return "sh"
+	case "pwsh", "powershell":
+		return "powershell"
+	case "cmd":
+		return "cmd"
+	default:
+		return base
+	}
+}
+
+// resolveExecArgv builds the shell argv for exec_command, reusing the resolved
+// session shell when a requested shell matches its shell type (codex-rs #66442).
+func resolveExecArgv(goos, requestedShell, command string, login *bool, sessionShellFn func() string) []string {
+	req := strings.TrimSpace(requestedShell)
+	if goos == "windows" {
+		if req == "" || detectShellType(req) == "cmd" {
+			sh := req
+			if sh == "" || !strings.ContainsAny(sh, `/\`) {
+				sh = "cmd.exe"
+			}
+			if detectShellType(sh) == "cmd" {
+				return []string{sh, "/C", command}
+			}
+		}
+		return []string{req, "-Command", command}
+	}
+	sessionShell := ""
+	if sessionShellFn != nil {
+		sessionShell = strings.TrimSpace(sessionShellFn())
+	}
+	if sessionShell == "" {
+		sessionShell = "/bin/sh"
+	}
+	shell := sessionShell
+	if req != "" && detectShellType(req) != detectShellType(sessionShell) {
+		shell = req
+	}
+	flag := "-lc"
+	if login != nil && !*login {
+		flag = "-c"
+	}
+	return []string{shell, flag, command}
 }
 
 func clampWriteStdinYieldDuration(hasWrite bool, yieldMs int) time.Duration {

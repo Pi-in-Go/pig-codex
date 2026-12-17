@@ -93,51 +93,71 @@ type ConfigLayer struct {
 // DefaultProjectDocMaxBytes is the default combined byte budget for AGENTS.md files.
 const DefaultProjectDocMaxBytes = 32768
 
+// ConfigRequirements captures enterprise/managed policy constraints loaded
+// from read-only requirements.toml (codex-rs/core/src/config_loader/config_requirements.rs).
+type ConfigRequirements struct {
+	Source                          string   `json:"source,omitempty"`
+	AllowedApprovalPolicies         []string `json:"allowed_approval_policies,omitempty"`
+	AllowedSandboxModes             []string `json:"allowed_sandbox_modes,omitempty"`
+	AllowedWebSearchModes           []string `json:"allowed_web_search_modes,omitempty"`
+	AdditionalDeveloperInstructions string   `json:"additional_developer_instructions,omitempty"`
+	EnforceResidency                string   `json:"enforce_residency,omitempty"`
+	HasRules                        bool     `json:"has_rules,omitempty"`
+}
+
 // CodexConfig holds the merged configuration across Codex drop-in and Pig-owned layers.
 type CodexConfig struct {
-	Model                       string                      `json:"model"`
-	Effort                      ReasoningEffort             `json:"effort"`
-	ApprovalPolicy              ApprovalPolicy              `json:"approval_policy"`
-	SandboxMode                 SandboxMode                 `json:"sandbox_mode"`
-	SandboxWorkspaceWrite       SandboxWorkspaceWriteConfig `json:"sandbox_workspace_write,omitempty"`
-	ShellEnvironmentPolicy      ShellEnvironmentPolicy      `json:"shell_environment_policy,omitempty"`
-	Profile                     string                      `json:"profile"`
-	Statusline                  []string                    `json:"statusline"`
-	CodexHome                   string                      `json:"codex_home"`
-	PigConfigPath               string                      `json:"pig_config_path"`
-	ProjectDocMaxBytes          int                         `json:"project_doc_max_bytes"`
-	ProjectDocFallbackFilenames []string                    `json:"project_doc_fallback_filenames,omitempty"`
-	ProjectRootMarkers          []string                    `json:"project_root_markers,omitempty"`
-	ProjectRootMarkersSet       bool                        `json:"-"`
-	Instructions                string                      `json:"instructions,omitempty"`
-	DeveloperInstructions       string                      `json:"developer_instructions,omitempty"`
-	ModelInstructionsFile       string                      `json:"model_instructions_file,omitempty"`
-	CompactPrompt               string                      `json:"compact_prompt,omitempty"`
-	Profiles                    map[string]ProfileConfig    `json:"profiles,omitempty"`
-	MCPServers                  map[string]MCPServerConfig  `json:"mcp_servers,omitempty"`
-	AgentsFiles                 []string                    `json:"agents_files,omitempty"`
-	Layers                      []ConfigLayer               `json:"layers,omitempty"`
-	ProjectsTrust               map[string]string           `json:"projects_trust,omitempty"`
-	ProjectTrusted              bool                        `json:"project_trusted"`
-	ProjectTrustLevel           string                      `json:"project_trust_level,omitempty"` // "trusted" | "untrusted" | ""
-	ProjectTrustTarget          string                      `json:"project_trust_target,omitempty"`
-	ProjectHasIgnoredCodexFiles bool                        `json:"project_has_ignored_codex_files,omitempty"`
-	TitleItems                  []string                    `json:"title_items,omitempty"`
-	ModelExplicit               bool                        `json:"-"`
-	EffortExplicit              bool                        `json:"-"`
-	Warnings                    []string                    `json:"warnings,omitempty"`
+	Model                        string                      `json:"model"`
+	Effort                       ReasoningEffort             `json:"effort"`
+	ApprovalPolicy               ApprovalPolicy              `json:"approval_policy"`
+	SandboxMode                  SandboxMode                 `json:"sandbox_mode"`
+	SandboxWorkspaceWrite        SandboxWorkspaceWriteConfig `json:"sandbox_workspace_write,omitempty"`
+	ShellEnvironmentPolicy       ShellEnvironmentPolicy      `json:"shell_environment_policy,omitempty"`
+	Profile                      string                      `json:"profile"`
+	Statusline                   []string                    `json:"statusline"`
+	CodexHome                    string                      `json:"codex_home"`
+	PigConfigPath                string                      `json:"pig_config_path"`
+	ProjectDocMaxBytes           int                         `json:"project_doc_max_bytes"`
+	ProjectDocFallbackFilenames  []string                    `json:"project_doc_fallback_filenames,omitempty"`
+	ProjectRootMarkers           []string                    `json:"project_root_markers,omitempty"`
+	ProjectRootMarkersSet        bool                        `json:"-"`
+	Instructions                 string                      `json:"instructions,omitempty"`
+	DeveloperInstructions        string                      `json:"developer_instructions,omitempty"`
+	ManagedDeveloperInstructions string                      `json:"managed_developer_instructions,omitempty"`
+	ModelInstructionsFile        string                      `json:"model_instructions_file,omitempty"`
+	CompactPrompt                string                      `json:"compact_prompt,omitempty"`
+	Requirements                 ConfigRequirements          `json:"requirements,omitempty"`
+	Profiles                     map[string]ProfileConfig    `json:"profiles,omitempty"`
+	MCPServers                   map[string]MCPServerConfig  `json:"mcp_servers,omitempty"`
+	AgentsFiles                  []string                    `json:"agents_files,omitempty"`
+	Layers                       []ConfigLayer               `json:"layers,omitempty"`
+	ProjectsTrust                map[string]string           `json:"projects_trust,omitempty"`
+	ProjectTrusted               bool                        `json:"project_trusted"`
+	ProjectTrustLevel            string                      `json:"project_trust_level,omitempty"` // "trusted" | "untrusted" | ""
+	ProjectTrustTarget           string                      `json:"project_trust_target,omitempty"`
+	ProjectHasIgnoredCodexFiles  bool                        `json:"project_has_ignored_codex_files,omitempty"`
+	TitleItems                   []string                    `json:"title_items,omitempty"`
+	Features                     map[string]bool             `json:"features,omitempty"`
+	Presets                      map[string]string           `json:"presets,omitempty"`
+	ArchivedSessions             []string                    `json:"archived_sessions,omitempty"`
+	ModelExplicit                bool                        `json:"-"`
+	EffortExplicit               bool                        `json:"-"`
+	Warnings                     []string                    `json:"warnings,omitempty"`
 }
 
 // PigConfigFile is the Pig-owned persistent override file (never ~/.codex/config.toml).
 type PigConfigFile struct {
-	Model          string            `json:"model,omitempty"`
-	Effort         ReasoningEffort   `json:"effort,omitempty"`
-	ApprovalPolicy ApprovalPolicy    `json:"approval_policy,omitempty"`
-	SandboxMode    SandboxMode       `json:"sandbox_mode,omitempty"`
-	Profile        string            `json:"profile,omitempty"`
-	TitleItems     []string          `json:"title_items,omitempty"`
-	Statusline     []string          `json:"statusline,omitempty"`
-	ProjectsTrust  map[string]string `json:"projects_trust,omitempty"`
+	Model            string            `json:"model,omitempty"`
+	Effort           ReasoningEffort   `json:"effort,omitempty"`
+	ApprovalPolicy   ApprovalPolicy    `json:"approval_policy,omitempty"`
+	SandboxMode      SandboxMode       `json:"sandbox_mode,omitempty"`
+	Profile          string            `json:"profile,omitempty"`
+	TitleItems       []string          `json:"title_items,omitempty"`
+	Statusline       []string          `json:"statusline,omitempty"`
+	ProjectsTrust    map[string]string `json:"projects_trust,omitempty"`
+	Features         map[string]bool   `json:"features,omitempty"`
+	Presets          map[string]string `json:"presets,omitempty"`
+	ArchivedSessions []string          `json:"archived_sessions,omitempty"`
 }
 
 // DefaultStatusline returns the default Codex TUI statusline item list
@@ -160,9 +180,12 @@ func DefaultConfig() CodexConfig {
 		SandboxMode:            SandboxWorkspaceWrite,
 		ShellEnvironmentPolicy: DefaultShellEnvironmentPolicy(),
 		Statusline:             DefaultStatusline(),
+		ProjectDocMaxBytes:     DefaultProjectDocMaxBytes,
 		ProjectRootMarkers:     DefaultProjectRootMarkers(),
 		Profiles:               map[string]ProfileConfig{},
 		MCPServers:             map[string]MCPServerConfig{},
+		Features:               map[string]bool{},
+		Presets:                map[string]string{},
 	}
 }
 
@@ -178,6 +201,26 @@ func ResolveCodexHome(homeDir string) string {
 		return ".codex"
 	}
 	return filepath.Join(homeDir, ".codex")
+}
+
+// systemConfigDirOverride is a test-only override for ResolveSystemCodexDir.
+// Production code must never read an environment variable here so runtime
+// users/agents cannot bypass /etc/codex/{config,managed_config,requirements}.toml.
+var systemConfigDirOverride string
+
+// ResolveSystemCodexDir returns the read-only system/enterprise Codex directory
+// (/etc/codex on Unix, %ProgramData%\OpenAI\Codex on Windows).
+func ResolveSystemCodexDir() string {
+	if systemConfigDirOverride != "" {
+		return systemConfigDirOverride
+	}
+	if runtime.GOOS == "windows" {
+		if pd := strings.TrimSpace(os.Getenv("ProgramData")); pd != "" {
+			return filepath.Join(pd, "OpenAI", "Codex")
+		}
+		return filepath.Join(`C:\ProgramData`, "OpenAI", "Codex")
+	}
+	return "/etc/codex"
 }
 
 // ResolvePigConfigPath returns the Pig-owned config path where mutable settings are stored.
@@ -198,19 +241,28 @@ func ResolvePigConfigPath(homeDir string) string {
 	return filepath.Join(homeDir, ".config", "pig-codex", "config.json")
 }
 
-// LoadConfig loads configuration layers with Pig-wins precedence:
+// LoadConfig loads configuration layers with upstream Codex + Pig-wins precedence:
 //  1. Defaults
-//  2. Read-only ~/.codex/config.toml (user Codex drop-in)
-//  3. Read-only <cwd>/.codex/config.toml (project Codex drop-in)
-//  4. Selected profile from [profiles.<name>] (if any)
-//  5. Pig-owned config.json (user overrides, Pig wins)
-//  6. Environment overrides (PIG_CODEX_MODEL, PIG_CODEX_EFFORT, PIG_CODEX_APPROVAL_POLICY, PIG_CODEX_SANDBOX_MODE)
+//  2. Read-only system config.toml (/etc/codex/config.toml)
+//  3. Read-only ~/.codex/config.toml (user Codex drop-in)
+//  4. Read-only <cwd>/.codex/config.toml (project Codex drop-in, trust-gated)
+//  5. Selected profile from [profiles.<name>] (if any)
+//  6. Pig-owned config.json (user overrides, Pig wins over user/project)
+//  7. Environment overrides (PIG_CODEX_MODEL, PIG_CODEX_EFFORT, PIG_CODEX_APPROVAL_POLICY, PIG_CODEX_SANDBOX_MODE)
+//  8. Read-only legacy managed_config.toml (/etc/codex/managed_config.toml, overrides user/project/Pig)
+//  9. Read-only requirements.toml (/etc/codex/requirements.toml, enforces constraints fail-closed)
 func LoadConfig(cwd, homeDir string) CodexConfig {
 	cfg := DefaultConfig()
 	codexHome := ResolveCodexHome(homeDir)
 	pigPath := ResolvePigConfigPath(homeDir)
+	systemDir := ResolveSystemCodexDir()
 	cfg.CodexHome = codexHome
 	cfg.PigConfigPath = pigPath
+
+	if systemDir != "" {
+		sysTOML := filepath.Join(systemDir, "config.toml")
+		applyTOMLLayer(&cfg, "system", sysTOML, false)
+	}
 
 	userTOML := filepath.Join(codexHome, "config.toml")
 	applyTOMLLayer(&cfg, "user-codex", userTOML, false)
@@ -293,6 +345,12 @@ func LoadConfig(cwd, homeDir string) CodexConfig {
 	}
 
 	applyEnvOverrides(&cfg)
+	if systemDir != "" {
+		managedTOML := filepath.Join(systemDir, "managed_config.toml")
+		applyTOMLLayerWithScope(&cfg, "managed-codex", managedTOML, false, true)
+		reqTOML := filepath.Join(systemDir, "requirements.toml")
+		applyRequirementsLayer(&cfg, reqTOML)
+	}
 	if !cfg.ProjectTrusted {
 		// codex-rs/core/src/agents_md.rs:67: untrusted/unknown repositories skip project AGENTS.md.
 		cfg.AgentsFiles = DiscoverAgentsFilesWithOptions("", codexHome, cfg.ProjectRootMarkers, cfg.ProjectRootMarkersSet, cfg.ProjectDocFallbackFilenames)
@@ -715,6 +773,10 @@ func writeFileAtomicPreserve(path string, data []byte, defaultMode os.FileMode) 
 }
 
 func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
+	applyTOMLLayerWithScope(cfg, name, path, isProjectLayer, false)
+}
+
+func applyTOMLLayerWithScope(cfg *CodexConfig, name, path string, isProjectLayer, isManagedLayer bool) {
 	layer := ConfigLayer{
 		Name:      name,
 		Path:      path,
@@ -725,7 +787,13 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			layer.Warning = err.Error()
-			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: %v", path, err))
+			if isManagedLayer {
+				cfg.ApprovalPolicy = ApprovalUntrusted
+				cfg.SandboxMode = SandboxReadOnly
+				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: %v (enforcing strict fallback)", path, err))
+			} else {
+				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: %v", path, err))
+			}
 		}
 		cfg.Layers = append(cfg.Layers, layer)
 		return
@@ -737,7 +805,13 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 		// Match Codex's all-or-nothing TOML parsing: never half-apply a broken
 		// config file (codex-rs/config/src/loader/mod.rs:677-681,1989-2009).
 		layer.Warning = err.Error()
-		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: %v", path, err))
+		if isManagedLayer {
+			cfg.ApprovalPolicy = ApprovalUntrusted
+			cfg.SandboxMode = SandboxReadOnly
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: %v (enforcing strict fallback)", path, err))
+		} else {
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: %v", path, err))
+		}
 		cfg.Layers = append(cfg.Layers, layer)
 		return
 	}
@@ -895,7 +969,11 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 		layer.Overrides["instructions"] = v
 	}
 	if v, ok := doc.stringVal("developer_instructions"); ok && strings.TrimSpace(v) != "" {
-		cfg.DeveloperInstructions = v
+		if isManagedLayer {
+			cfg.ManagedDeveloperInstructions = v
+		} else {
+			cfg.DeveloperInstructions = v
+		}
 		layer.Overrides["developer_instructions"] = v
 	}
 	if v, ok := doc.stringVal("model_instructions_file"); ok && strings.TrimSpace(v) != "" {
@@ -905,6 +983,26 @@ func applyTOMLLayer(cfg *CodexConfig, name, path string, isProjectLayer bool) {
 	if v, ok := doc.stringVal("compact_prompt"); ok && strings.TrimSpace(v) != "" {
 		cfg.CompactPrompt = v
 		layer.Overrides["compact_prompt"] = v
+	}
+	if featRaw, ok := doc.lookup("features"); ok {
+		if featTbl, ok := featRaw.(map[string]any); ok {
+			if cfg.Features == nil {
+				cfg.Features = map[string]bool{}
+			}
+			for fk, fv := range featTbl {
+				if bv, ok := fv.(bool); ok {
+					cfg.Features[fk] = bv
+				}
+			}
+		}
+	}
+	for slot, fields := range doc.subtables("tui", "quick_dials") {
+		if inp, ok := fields["input"].(string); ok && strings.TrimSpace(inp) != "" {
+			if cfg.Presets == nil {
+				cfg.Presets = map[string]string{}
+			}
+			cfg.Presets[slot] = inp
+		}
 	}
 
 	// [profiles.<name>] — user-only per PROJECT_LOCAL_CONFIG_DENYLIST (loader/mod.rs:140-141).
@@ -1093,6 +1191,28 @@ func applyPigJSONLayer(cfg *CodexConfig, name, path string) PigConfigFile {
 		cfg.Statusline = slices.Clone(pf.Statusline)
 		layer.Overrides["statusline"] = pf.Statusline
 	}
+	if len(pf.Features) > 0 {
+		if cfg.Features == nil {
+			cfg.Features = map[string]bool{}
+		}
+		for k, v := range pf.Features {
+			cfg.Features[k] = v
+		}
+		layer.Overrides["features"] = pf.Features
+	}
+	if len(pf.Presets) > 0 {
+		if cfg.Presets == nil {
+			cfg.Presets = map[string]string{}
+		}
+		for k, v := range pf.Presets {
+			cfg.Presets[k] = v
+		}
+		layer.Overrides["presets"] = pf.Presets
+	}
+	if len(pf.ArchivedSessions) > 0 {
+		cfg.ArchivedSessions = slices.Clone(pf.ArchivedSessions)
+		layer.Overrides["archived_sessions"] = pf.ArchivedSessions
+	}
 	cfg.Layers = append(cfg.Layers, layer)
 	return pf
 }
@@ -1135,6 +1255,180 @@ func applyEnvOverrides(cfg *CodexConfig) {
 	if layer.Exists {
 		cfg.Layers = append(cfg.Layers, layer)
 	}
+}
+
+func approvalRestrictivenessRank(p ApprovalPolicy) int {
+	switch p {
+	case ApprovalUntrusted:
+		return 0
+	case ApprovalOnFailure:
+		return 1
+	case ApprovalOnRequest:
+		return 2
+	case ApprovalNever:
+		return 3
+	default:
+		return 0
+	}
+}
+
+func sandboxRestrictivenessRank(s SandboxMode) int {
+	switch s {
+	case SandboxReadOnly:
+		return 0
+	case SandboxWorkspaceWrite:
+		return 1
+	case SandboxDangerFullAccess:
+		return 2
+	default:
+		return 0
+	}
+}
+
+// applyRequirementsLayer loads read-only enterprise requirements.toml and
+// enforces constraints fail-closed (never relaxing approvals or sandbox).
+func applyRequirementsLayer(cfg *CodexConfig, path string) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		// Unreadable requirements.toml fails closed.
+		cfg.Requirements.Source = path
+		cfg.Requirements.AllowedApprovalPolicies = []string{string(ApprovalUntrusted)}
+		cfg.Requirements.AllowedSandboxModes = []string{string(SandboxReadOnly)}
+		cfg.ApprovalPolicy = ApprovalUntrusted
+		cfg.SandboxMode = SandboxReadOnly
+		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: %v (enforcing strict fallback)", path, err))
+		return
+	}
+	doc, err := parseTOMLDocument(raw)
+	if err != nil {
+		cfg.Requirements.Source = path
+		cfg.Requirements.AllowedApprovalPolicies = []string{string(ApprovalUntrusted)}
+		cfg.Requirements.AllowedSandboxModes = []string{string(SandboxReadOnly)}
+		cfg.ApprovalPolicy = ApprovalUntrusted
+		cfg.SandboxMode = SandboxReadOnly
+		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: %v (enforcing strict fallback)", path, err))
+		return
+	}
+
+	req := ConfigRequirements{Source: path}
+	if _, hasAllowedPol := doc.lookup("allowed_approval_policies"); hasAllowedPol {
+		items, ok := doc.stringSliceVal("allowed_approval_policies")
+		if !ok {
+			req.AllowedApprovalPolicies = []string{string(ApprovalUntrusted)}
+			cfg.ApprovalPolicy = ApprovalUntrusted
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: invalid allowed_approval_policies (enforcing untrusted)", path))
+		} else {
+			var validPolicies []ApprovalPolicy
+			for _, item := range items {
+				if pol, valid := ParseApprovalPolicy(item); valid {
+					if !slices.Contains(validPolicies, pol) {
+						validPolicies = append(validPolicies, pol)
+					}
+				} else {
+					cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: ignoring unknown allowed_approval_policies entry %q", path, item))
+				}
+			}
+			if len(validPolicies) == 0 {
+				validPolicies = []ApprovalPolicy{ApprovalUntrusted}
+				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: empty allowed_approval_policies (enforcing untrusted)", path))
+			}
+			for _, pol := range validPolicies {
+				req.AllowedApprovalPolicies = append(req.AllowedApprovalPolicies, string(pol))
+			}
+			if !slices.Contains(validPolicies, cfg.ApprovalPolicy) {
+				strictest := validPolicies[0]
+				for _, cand := range validPolicies[1:] {
+					if approvalRestrictivenessRank(cand) < approvalRestrictivenessRank(strictest) {
+						strictest = cand
+					}
+				}
+				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("approval_policy '%s' is not permitted by requirements.toml; using '%s'.", cfg.ApprovalPolicy, strictest))
+				cfg.ApprovalPolicy = strictest
+			}
+		}
+	}
+
+	if _, hasAllowedSB := doc.lookup("allowed_sandbox_modes"); hasAllowedSB {
+		items, ok := doc.stringSliceVal("allowed_sandbox_modes")
+		if !ok {
+			req.AllowedSandboxModes = []string{string(SandboxReadOnly)}
+			cfg.SandboxMode = SandboxReadOnly
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: invalid allowed_sandbox_modes (enforcing read-only)", path))
+		} else {
+			var validModes []SandboxMode
+			for _, item := range items {
+				if sb, valid := ParseSandboxMode(item); valid {
+					if !slices.Contains(validModes, sb) {
+						validModes = append(validModes, sb)
+					}
+				} else {
+					cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: ignoring unknown allowed_sandbox_modes entry %q", path, item))
+				}
+			}
+			if len(validModes) == 0 {
+				validModes = []SandboxMode{SandboxReadOnly}
+				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: empty allowed_sandbox_modes (enforcing read-only)", path))
+			}
+			for _, sb := range validModes {
+				req.AllowedSandboxModes = append(req.AllowedSandboxModes, string(sb))
+			}
+			if !slices.Contains(validModes, cfg.SandboxMode) {
+				strictest := validModes[0]
+				for _, cand := range validModes[1:] {
+					if sandboxRestrictivenessRank(cand) < sandboxRestrictivenessRank(strictest) {
+						strictest = cand
+					}
+				}
+				cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("sandbox_mode '%s' is not permitted by requirements.toml; using '%s'.", cfg.SandboxMode, strictest))
+				cfg.SandboxMode = strictest
+			}
+		}
+	}
+
+	if items, ok := doc.stringSliceVal("allowed_web_search_modes"); ok && len(items) > 0 {
+		for _, item := range items {
+			if t := strings.TrimSpace(item); t != "" {
+				req.AllowedWebSearchModes = append(req.AllowedWebSearchModes, t)
+			}
+		}
+	}
+
+	if v, ok := doc.stringVal("additional_developer_instructions"); ok {
+		if strings.TrimSpace(v) == "" {
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: additional_developer_instructions cannot be blank", path))
+		} else {
+			req.AdditionalDeveloperInstructions = v
+		}
+	}
+
+	if v, ok := doc.stringVal("enforce_residency"); ok && strings.TrimSpace(v) != "" {
+		req.EnforceResidency = strings.TrimSpace(v)
+	}
+
+	if _, hasRules := doc.lookup("rules"); hasRules {
+		req.HasRules = true
+	}
+
+	cfg.Requirements = req
+}
+
+// IsApprovalPolicyAllowed reports whether requirements.toml permits pol.
+func (c CodexConfig) IsApprovalPolicyAllowed(pol ApprovalPolicy) bool {
+	if len(c.Requirements.AllowedApprovalPolicies) == 0 {
+		return true
+	}
+	return slices.Contains(c.Requirements.AllowedApprovalPolicies, string(pol))
+}
+
+// IsSandboxModeAllowed reports whether requirements.toml permits sb.
+func (c CodexConfig) IsSandboxModeAllowed(sb SandboxMode) bool {
+	if len(c.Requirements.AllowedSandboxModes) == 0 {
+		return true
+	}
+	return slices.Contains(c.Requirements.AllowedSandboxModes, string(sb))
 }
 
 // ParseApprovalPolicy normalizes and validates an approval policy string.
@@ -1271,9 +1565,9 @@ func (d *tomlDoc) boolVal(path ...string) (bool, bool) {
 	return b, ok
 }
 
-func (d *tomlDoc) subtables(key string) map[string]map[string]any {
+func (d *tomlDoc) subtables(path ...string) map[string]map[string]any {
 	out := map[string]map[string]any{}
-	v, ok := d.lookup(key)
+	v, ok := d.lookup(path...)
 	if !ok {
 		return out
 	}

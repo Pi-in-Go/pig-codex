@@ -180,11 +180,12 @@ func TestShellEnvironmentPolicyRealChildProcess(t *testing.T) {
 
 // TestCodexStdioMCPServerInheritEnvFalseRealChildProcess verifies that
 // Codex-configured stdio MCP servers parse `env` and `env_vars`, convert to
-// sdk.McpServerConfig with InheritEnv=false and Codex's filtered environment
+// sdk.McpServerConfig with Codex's filtered environment
 // (codex-rs/rmcp-client/src/utils.rs:16-59, 163-179), and that a real child
 // process spawned with that exact Env does NOT receive parent provider keys
 // (OPENAI_API_KEY, ANTHROPIC_API_KEY) while receiving DEFAULT_ENV_VARS,
-// env_vars, and explicit env entries.
+// env_vars, and explicit env entries (host-side InheritEnv=false awaits
+// PiG#612 + feat/piglet-lock on PiG SDK v0.9.5).
 func TestCodexStdioMCPServerInheritEnvFalseRealChildProcess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX env print test")
@@ -222,9 +223,6 @@ MCP_EXPLICIT_VAR = "explicit-val"
 	sdkCfg, ok := BuildSDKMcpServerConfig(srv, os.Environ(), false)
 	if !ok {
 		t.Fatalf("BuildSDKMcpServerConfig returned ok=false")
-	}
-	if sdkCfg.InheritEnv == nil || *sdkCfg.InheritEnv {
-		t.Fatalf("InheritEnv = %v, want false", sdkCfg.InheritEnv)
 	}
 	if sdkCfg.Env == nil {
 		t.Fatalf("expected non-nil filtered Env")
@@ -270,7 +268,7 @@ MCP_EXPLICIT_VAR = "explicit-val"
 // TestSessionStartMCPServerRegistrationLifecycle drives the real session_start
 // handler through the extension wire harness (recording RegisterMcpServer and
 // UnregisterMcpServer calls) in a temporary CODEX_HOME and temporary git repo:
-//  1. User $CODEX_HOME/config.toml server is registered with InheritEnv=false and Codex's env set.
+//  1. User $CODEX_HOME/config.toml server is registered with Codex's filtered env set.
 //  2. Project .codex/config.toml server is NOT registered when refused, undecided/Esc, or
 //     non-interactive, and IS registered when the folder is trusted (including immediately
 //     in the same session_start after accepting the trust prompt).
@@ -337,9 +335,6 @@ EXPLICIT_KEY = "explicit-val"
 		h.mu.Unlock()
 		if !ok {
 			t.Fatalf("expected user_srv to be registered via RegisterMcpServer")
-		}
-		if cfg.InheritEnv == nil || *cfg.InheritEnv {
-			t.Fatalf("InheritEnv = %v, want false", cfg.InheritEnv)
 		}
 		if cfg.Command != "/usr/bin/env" || len(cfg.Args) != 1 || cfg.Args[0] != "-0" {
 			t.Fatalf("unexpected command/args: %+v", cfg)

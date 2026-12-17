@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const (
@@ -106,21 +106,22 @@ type ProcSummary struct {
 type codexRuntime struct {
 	mu sync.RWMutex
 
-	cfg            CodexConfig
-	cwd            string
-	planMode       bool
-	plan           []PlanStep
-	gitBranch      string
-	gitDirty       bool
-	agentsText     string
-	agentsWarn     []string
-	execMgr        *execManager
-	approvals      *approvalStore
-	sessions       []SessionSummary
-	linkedCodex    *linkedCodexSession
-	plugins        []CodexPlugin
-	turnActive     bool
-	lastUserPrompt string
+	cfg                CodexConfig
+	cwd                string
+	planMode           bool
+	plan               []PlanStep
+	gitBranch          string
+	gitDirty           bool
+	agentsText         string
+	agentsWarn         []string
+	lastInjectedAgents string
+	execMgr            *execManager
+	approvals          *approvalStore
+	sessions           []SessionSummary
+	linkedCodex        *linkedCodexSession
+	plugins            []CodexPlugin
+	turnActive         bool
+	lastUserPrompt     string
 	// Single-flight async git probe coordination.
 	gitProbeRunning bool
 	gitProbePending bool
@@ -219,8 +220,12 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 		s.cwd = cwd
 		s.agentsText = agentsText
 		s.agentsWarn = agentsWarn
+		s.lastInjectedAgents = ""
 		s.shutdown = false
 		s.mu.Unlock()
+		if leafID, err := ctx.GetLeafID(); err == nil && leafID != nil && *leafID != "" {
+			s.syncInjectedAgentsFromBranch(ctx)
+		}
 		if s.approvals != nil {
 			s.approvals.resetSession()
 			s.approvals.setRulesFilePath(rulesPath)
@@ -246,8 +251,21 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 	})
 
 	ext.OnEvent(sdk.EventSessionBeforeSwitch, func(_ sdk.Context, _ map[string]any) (any, error) {
+		s.mu.Lock()
+		s.lastInjectedAgents = ""
+		s.mu.Unlock()
 		if s.approvals != nil {
 			s.approvals.resetSession()
+		}
+		return nil, nil
+	})
+
+	ext.OnEvent(sdk.EventSessionTree, func(ctx sdk.Context, _ map[string]any) (any, error) {
+		s.mu.Lock()
+		s.lastInjectedAgents = ""
+		s.mu.Unlock()
+		if leafID, err := ctx.GetLeafID(); err == nil && leafID != nil && *leafID != "" {
+			s.syncInjectedAgentsFromBranch(ctx)
 		}
 		return nil, nil
 	})
@@ -268,15 +286,20 @@ func (s *codexRuntime) registerLifecycle(ext *sdk.Extension) {
 			s.mu.Unlock()
 		}
 		// Always use sections.Set("codex", ...) — NEVER ForceSystemPrompt!
-		opts, ok := data["systemPromptOptions"].(map[string]any)
-		if !ok || opts == nil {
-			return nil, nil
+		if opts, ok := data["systemPromptOptions"].(map[string]any); ok && opts != nil {
+			if sections, ok := opts["sections"].(*sdk.SystemPromptSections); ok && sections != nil {
+				sections.Set("codex", s.buildPromptSection())
+			}
 		}
-		sections, ok := opts["sections"].(*sdk.SystemPromptSections)
-		if !ok || sections == nil {
-			return nil, nil
+		if agentsMsg := s.nextAgentsUserInstructionsDiff(); agentsMsg != "" {
+			return map[string]any{
+				"message": map[string]any{
+					"customType": "codex-agents-md",
+					"content":    agentsMsg,
+					"display":    false,
+				},
+			}, nil
 		}
-		sections.Set("codex", s.buildPromptSection())
 		return nil, nil
 	})
 
@@ -407,6 +430,21 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 	// Registered in upstream codex-rs/tui/src/slash_command.rs presentation order
 	// with upstream descriptions.
 
+	ext.RegisterCommand("presets", sdk.CommandOptions{
+		Description: "run or save reusable prompts and slash commands",
+		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
+			return filterCompletions(prefix, []sdk.AutocompleteItem{
+				{Value: "list", Description: "List saved presets"},
+				{Value: "save", Description: "Save a preset: /presets save <slot> <prompt>"},
+				{Value: "run", Description: "Run a saved preset"},
+				{Value: "delete", Description: "Delete a saved preset"},
+			}), nil
+		},
+		Handler: func(ctx sdk.Context, args string) error {
+			return s.cmdPresets(ctx, args)
+		},
+	})
+
 	ext.RegisterCommand("permissions", sdk.CommandOptions{
 		Description: "choose what Codex is allowed to do",
 		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
@@ -421,8 +459,26 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		},
 	})
 
+	ext.RegisterCommand("experimental", sdk.CommandOptions{
+		Description: "toggle experimental features",
+		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
+			return filterCompletions(prefix, []sdk.AutocompleteItem{
+				{Value: "list", Description: "List feature flags"},
+				{Value: "enable", Description: "Enable a feature flag"},
+				{Value: "disable", Description: "Disable a feature flag"},
+			}), nil
+		},
+		Handler: func(ctx sdk.Context, args string) error {
+			return s.cmdExperimental(ctx, args)
+		},
+	})
+
 	ext.Command("skills", "use skills to improve how Codex performs specific tasks", func(ctx sdk.Context, _ string) error {
 		return s.cmdSkills(ctx)
+	})
+
+	ext.Command("hooks", "view and manage lifecycle hooks", func(ctx sdk.Context, _ string) error {
+		return s.cmdHooks(ctx)
 	})
 
 	ext.RegisterCommand("review", sdk.CommandOptions{
@@ -445,6 +501,19 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 
 	ext.Command("new", "start a new chat during a conversation", func(ctx sdk.Context, args string) error {
 		return s.cmdNew(ctx, args)
+	})
+
+	ext.RegisterCommand("archive", sdk.CommandOptions{
+		Description: "archive this session",
+		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
+			return filterCompletions(prefix, []sdk.AutocompleteItem{
+				{Value: "list", Description: "List archived session IDs"},
+				{Value: "unarchive", Description: "Restore an archived session ID"},
+			}), nil
+		},
+		Handler: func(ctx sdk.Context, args string) error {
+			return s.cmdArchive(ctx, args)
+		},
 	})
 
 	ext.RegisterCommand("resume", sdk.CommandOptions{
@@ -473,12 +542,30 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		return s.cmdFork(ctx, args)
 	})
 
+	ext.RegisterCommand("worktree", sdk.CommandOptions{
+		Description: "start or continue a conversation in a new worktree",
+		GetArgumentCompletions: func(prefix string) ([]sdk.AutocompleteItem, error) {
+			return filterCompletions(prefix, []sdk.AutocompleteItem{
+				{Value: "list", Description: "List git worktrees"},
+				{Value: "switch", Description: "Switch working directory to an existing worktree"},
+				{Value: "add", Description: "Create a new git worktree and switch to it"},
+			}), nil
+		},
+		Handler: func(ctx sdk.Context, args string) error {
+			return s.cmdWorktree(ctx, args)
+		},
+	})
+
 	ext.Command("init", "create an AGENTS.md file with instructions for Codex", func(ctx sdk.Context, _ string) error {
 		return s.cmdInit(ctx)
 	})
 
 	ext.Command("compact", "summarize conversation to prevent hitting the context limit", func(ctx sdk.Context, args string) error {
 		return s.cmdCompact(ctx, args)
+	})
+
+	ext.Command("recap", "summarize the current conversation now", func(ctx sdk.Context, _ string) error {
+		return s.cmdRecap(ctx)
 	})
 
 	ext.RegisterCommand("plan", sdk.CommandOptions{
@@ -500,6 +587,14 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		return s.cmdAgents(ctx)
 	})
 
+	ext.Command("side", "start a side conversation", func(ctx sdk.Context, args string) error {
+		return s.cmdBtw(ctx, "side", args)
+	})
+
+	ext.Command("btw", "start a side conversation", func(ctx sdk.Context, args string) error {
+		return s.cmdBtw(ctx, "btw", args)
+	})
+
 	ext.Command("copy", "copy the last response or part of it", func(ctx sdk.Context, _ string) error {
 		return s.cmdCopy(ctx)
 	})
@@ -510,6 +605,10 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 
 	ext.Command("diff", "show git diff (including untracked files)", func(ctx sdk.Context, args string) error {
 		return s.cmdDiff(ctx, args)
+	})
+
+	ext.Command("mention", "mention a file", func(ctx sdk.Context, args string) error {
+		return s.cmdMention(ctx, args)
 	})
 
 	ext.Command("status", "show current session configuration and token usage", func(ctx sdk.Context, _ string) error {
@@ -592,29 +691,22 @@ func (s *codexRuntime) registerCommands(ext *sdk.Extension) {
 		return s.cmdConfig(ctx, args)
 	})
 
-	// Codex slash commands whose underlying subsystems are not implemented in pig-codex:
-	// register them so typing them prints an honest notice instead of sending raw text to the model.
+	// Codex slash commands whose underlying subsystems are host-blocked or require
+	// external ChatGPT/daemon APIs unavailable in PiG: register them so typing
+	// them prints an honest notice instead of sending raw text to the model.
 	for _, unsupported := range []struct {
 		name string
 		desc string
 		msg  string
 	}{
-		{"keymap", "remap TUI shortcuts", "pig-codex does not provide /keymap (configurable TUI keymaps are not supported)."},
-		{"hooks", "view and manage lifecycle hooks", "pig-codex does not provide /hooks (lifecycle hooks are not supported)."},
-		{"experimental", "toggle experimental features", "pig-codex does not provide /experimental (experimental feature flags are not supported)."},
+		{"keymap", "remap TUI shortcuts", "pig-codex does not provide /keymap (PiG host TUI owns keybindings; sdk.Context exposes no keymap remapping API)."},
 		{"memories", "configure memory use and generation", "pig-codex does not provide /memories (server-side memories are not supported)."},
-		{"feedback", "send logs to maintainers", "pig-codex does not provide /feedback (OpenAI feedback uploads are not supported)."},
-		{"vim", "toggle Vim mode for the composer", "pig-codex does not provide /vim (Vim modal editing is not supported)."},
-		{"presets", "run or save reusable prompts and slash commands", "pig-codex does not provide /presets (prompt presets are not supported)."},
-		{"usage", "view account usage or use a usage limit reset", "pig-codex does not provide /usage (OpenAI account usage is not supported)."},
-		{"apps", "manage apps", "pig-codex does not provide /apps (Codex apps/connectors are not supported)."},
-		{"daemon", "Manage the local background server", "pig-codex does not provide /daemon (app-server background daemon is not supported)."},
-		{"mention", "mention a file", "pig-codex does not provide /mention (type @ in the composer to mention files)."},
-		{"archive", "archive this session", "pig-codex does not provide /archive (session archiving is not supported)."},
-		{"worktree", "start or continue a conversation in a new worktree", "pig-codex does not provide /worktree (git worktree sessions are not supported)."},
-		{"recap", "summarize the current conversation now", "pig-codex does not provide /recap (use /compact to summarize conversation history)."},
-		{"voice", "start or stop voice; use /voice settings to choose a voice", "pig-codex does not provide /voice (realtime voice audio is not supported)."},
-		{"side", "start a side conversation", "pig-codex does not provide /side (side conversations are not supported)."},
+		{"feedback", "send logs to maintainers", "pig-codex does not provide /feedback (OpenAI feedback uploads are not supported; use /debug-config or /warnings locally)."},
+		{"vim", "toggle Vim mode for the composer", "pig-codex does not provide /vim (PiG host TUI owns composer editing mode; sdk.Context exposes no Vim toggle)."},
+		{"usage", "view account usage or use a usage limit reset", "pig-codex does not provide /usage (OpenAI ChatGPT account usage API is not supported)."},
+		{"apps", "manage apps", "pig-codex does not provide /apps (OpenAI ChatGPT apps/connectors are not supported)."},
+		{"daemon", "Manage the local background server", "pig-codex does not provide /daemon (app-server background daemon is not supported; PiG hosts sessions in-process)."},
+		{"voice", "start or stop voice; use /voice settings to choose a voice", "pig-codex does not provide /voice (realtime voice audio is not supported by PiG SDK)."},
 	} {
 		u := unsupported
 		ext.Command(u.name, u.desc, func(ctx sdk.Context, _ string) error {
@@ -764,12 +856,7 @@ func (s *codexRuntime) publishState(ctx sdk.Context) {
 		return
 	}
 	st := s.snapshotState()
-	if steering, err := ctx.GetSteeringMessages(); err == nil && len(steering) > 0 {
-		st.SteeringMessages = steering
-	}
-	if followUp, err := ctx.GetFollowUpMessages(); err == nil && len(followUp) > 0 {
-		st.FollowUpMessages = followUp
-	}
+	// Note: PiG SDK v0.9.5 does not expose GetSteeringMessages / GetFollowUpMessages on sdk.Context.
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return
@@ -778,8 +865,10 @@ func (s *codexRuntime) publishState(ctx sdk.Context) {
 }
 
 // syncCodexMCPServers registers Codex-configured `[mcp_servers.<name>]` entries
-// with PiG's built-in MCP host. Stdio servers always set InheritEnv=false and
-// pass Codex's filtered environment (codex-rs/rmcp-client/src/utils.rs:16-59, 163-179).
+// with PiG's built-in MCP host. Stdio servers pass Codex's filtered environment
+// via Env; McpServerConfig.InheritEnv awaits PiG#612 + feat/piglet-lock on
+// PiG SDK v0.9.5, so host-side stdio launch inherits parent environment
+// variables until that SDK field lands.
 func (s *codexRuntime) syncCodexMCPServers(ctx sdk.Context, servers map[string]MCPServerConfig) {
 	s.mu.Lock()
 	prev := s.registeredMCP
@@ -804,6 +893,11 @@ func (s *codexRuntime) syncCodexMCPServers(ctx sdk.Context, servers map[string]M
 			s.cfg.Warnings = append(s.cfg.Warnings, fmt.Sprintf("mcp_servers.%s: %v", name, err))
 			s.mu.Unlock()
 			continue
+		}
+		if sdkCfg.Type == "stdio" {
+			s.mu.Lock()
+			s.cfg.Warnings = append(s.cfg.Warnings, fmt.Sprintf("mcp_servers.%s: PiG SDK v0.9.5 lacks McpServerConfig.InheritEnv (awaits PiG#612 + feat/piglet-lock); host stdio transport may inherit parent env vars alongside filtered Env", name))
+			s.mu.Unlock()
 		}
 		next[name] = struct{}{}
 	}
@@ -860,6 +954,15 @@ func (s *codexRuntime) persistPigConfig() error {
 	sandbox := s.cfg.SandboxMode
 	profile := s.cfg.Profile
 	statusline := slices.Clone(s.cfg.Statusline)
+	features := make(map[string]bool, len(s.cfg.Features))
+	for k, v := range s.cfg.Features {
+		features[k] = v
+	}
+	presets := make(map[string]string, len(s.cfg.Presets))
+	for k, v := range s.cfg.Presets {
+		presets[k] = v
+	}
+	archived := slices.Clone(s.cfg.ArchivedSessions)
 	s.mu.RUnlock()
 	if path == "" {
 		return nil
@@ -872,14 +975,17 @@ func (s *codexRuntime) persistPigConfig() error {
 		_ = json.Unmarshal(raw, &existing)
 	}
 	pf := PigConfigFile{
-		Model:          existing.Model,
-		Effort:         effort,
-		ApprovalPolicy: approval,
-		SandboxMode:    sandbox,
-		Profile:        profile,
-		TitleItems:     existing.TitleItems,
-		Statusline:     statusline,
-		ProjectsTrust:  existing.ProjectsTrust,
+		Model:            existing.Model,
+		Effort:           effort,
+		ApprovalPolicy:   approval,
+		SandboxMode:      sandbox,
+		Profile:          profile,
+		TitleItems:       existing.TitleItems,
+		Statusline:       statusline,
+		ProjectsTrust:    existing.ProjectsTrust,
+		Features:         features,
+		Presets:          presets,
+		ArchivedSessions: archived,
 	}
 	return SavePigConfig(path, codexHome, pf)
 }
@@ -962,15 +1068,100 @@ func isAbortedTurnEnd(data map[string]any) bool {
 	}
 	return false
 }
+func (s *codexRuntime) syncInjectedAgentsFromBranch(ctx sdk.Context) {
+	branch, err := ctx.GetBranch()
+	if err != nil || len(branch) == 0 {
+		return
+	}
+	var latest string
+	for _, entry := range branch {
+		if entry.Type == "custom_message" && strings.HasPrefix(entry.Content, "# AGENTS.md instructions") {
+			latest = entry.Content
+		}
+	}
+	if latest != "" {
+		s.mu.Lock()
+		s.lastInjectedAgents = latest
+		s.mu.Unlock()
+	}
+}
+
+func (s *codexRuntime) nextAgentsUserInstructionsDiff() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	agentsText := s.agentsText
+	if agentsText == "" && len(s.cfg.AgentsFiles) > 0 {
+		agentsText, _ = LoadAgentsInstructions(s.cfg.AgentsFiles, s.cfg.ProjectDocMaxBytes)
+	}
+	rendered := RenderAgentsUserInstructions(s.cwd, agentsText)
+	if rendered == "" {
+		s.lastInjectedAgents = ""
+		return ""
+	}
+	if rendered == s.lastInjectedAgents {
+		return ""
+	}
+	s.lastInjectedAgents = rendered
+	return rendered
+}
+
+// reloadWorkingDirectory updates cwd and reloads trust-gated project config,
+// AGENTS.md instructions, and project execpolicy rules for target while keeping
+// explicit session overrides permitted by requirements.toml.
+func (s *codexRuntime) reloadWorkingDirectory(ctx sdk.Context, target string) {
+	home, _ := os.UserHomeDir()
+	nextCfg := LoadConfig(target, home)
+
+	s.mu.Lock()
+	prevCfg := s.cfg
+	if prevCfg.Model != "" && nextCfg.Model == "" {
+		nextCfg.Model = prevCfg.Model
+	}
+	if nextCfg.IsApprovalPolicyAllowed(prevCfg.ApprovalPolicy) {
+		nextCfg.ApprovalPolicy = prevCfg.ApprovalPolicy
+	}
+	if nextCfg.IsSandboxModeAllowed(prevCfg.SandboxMode) {
+		nextCfg.SandboxMode = prevCfg.SandboxMode
+	}
+	if prevCfg.Effort != "" {
+		nextCfg.Effort = prevCfg.Effort
+	}
+	agentsText, agentsWarn := LoadAgentsInstructions(nextCfg.AgentsFiles, nextCfg.ProjectDocMaxBytes)
+	s.cfg = nextCfg
+	s.cwd = target
+	s.agentsText = agentsText
+	s.agentsWarn = agentsWarn
+	s.mu.Unlock()
+
+	if s.approvals != nil {
+		rulesPath := DefaultPigRulesPath(nextCfg.PigConfigPath)
+		s.approvals.resetSession()
+		s.approvals.setRulesFilePath(rulesPath)
+		if nextCfg.CodexHome != "" {
+			s.approvals.loadRulesFromFile(filepath.Join(nextCfg.CodexHome, "rules", "default.rules"))
+		}
+		if nextCfg.ProjectTrusted && target != "" {
+			if entries, err := filepath.Glob(filepath.Join(target, ".codex", "rules", "*.rules")); err == nil {
+				slices.Sort(entries)
+				for _, ep := range entries {
+					s.approvals.loadRulesFromFile(ep)
+				}
+			}
+		}
+		s.approvals.loadRulesFromFile(rulesPath)
+	}
+	s.syncCodexMCPServers(ctx, nextCfg.MCPServers)
+}
+
 func (s *codexRuntime) buildPromptSection() string {
 	st := s.snapshotState()
 	s.mu.RLock()
 	cfg := s.cfg
-	agentsText := s.agentsText
-	agentsFiles := slices.Clone(s.cfg.AgentsFiles)
-	maxBytes := s.cfg.ProjectDocMaxBytes
 	instructions := strings.TrimSpace(s.cfg.Instructions)
 	devInstructions := strings.TrimSpace(s.cfg.DeveloperInstructions)
+	managedDevInstructions := strings.TrimSpace(s.cfg.ManagedDeveloperInstructions)
+	reqDevInstructions := strings.TrimSpace(s.cfg.Requirements.AdditionalDeveloperInstructions)
 	cwd := s.cwd
 	s.mu.RUnlock()
 
@@ -1012,9 +1203,12 @@ func (s *codexRuntime) buildPromptSection() string {
 	// 3. Upstream <collaboration_mode> developer block (Plan or Default).
 	parts = append(parts, RenderCollaborationModeFragment(st.PlanMode, true))
 
-	// 4. Config instructions & developer_instructions.
-	if devInstructions != "" {
-		parts = append(parts, devInstructions)
+	// 4. Managed/enterprise developer instructions, then user/project developer_instructions & instructions.
+	if managedBlock := RenderManagedDeveloperInstructions(managedDevInstructions, reqDevInstructions); managedBlock != "" {
+		parts = append(parts, managedBlock)
+	}
+	if devBlock := RenderDeveloperInstructions(devInstructions); devBlock != "" {
+		parts = append(parts, devBlock)
 	}
 	if instructions != "" {
 		parts = append(parts, instructions)
@@ -1029,14 +1223,6 @@ func (s *codexRuntime) buildPromptSection() string {
 		SandboxMode:   cfg.SandboxMode,
 		NetworkAccess: netAccess,
 	}))
-
-	// 6. AGENTS.md user instructions wrapped in upstream <INSTRUCTIONS> block.
-	if agentsText == "" && len(agentsFiles) > 0 {
-		agentsText, _ = LoadAgentsInstructions(agentsFiles, maxBytes)
-	}
-	if agentsText != "" {
-		parts = append(parts, RenderAgentsUserInstructions(cwd, agentsText))
-	}
 
 	if len(st.Plan) > 0 {
 		var pb strings.Builder
@@ -1204,6 +1390,14 @@ func (s *codexRuntime) cmdPermissions(ctx sdk.Context, args string) error {
 
 	applyPreset := func(pol ApprovalPolicy, sb SandboxMode, label string) error {
 		s.mu.Lock()
+		if !s.cfg.IsApprovalPolicyAllowed(pol) {
+			s.mu.Unlock()
+			return sendCommandOutput(ctx, fmt.Sprintf("approval_policy '%s' is not permitted by requirements.toml.", pol))
+		}
+		if !s.cfg.IsSandboxModeAllowed(sb) {
+			s.mu.Unlock()
+			return sendCommandOutput(ctx, fmt.Sprintf("sandbox_mode '%s' is not permitted by requirements.toml.", sb))
+		}
 		s.cfg.ApprovalPolicy = pol
 		s.cfg.SandboxMode = sb
 		s.mu.Unlock()
@@ -1813,6 +2007,7 @@ func (s *codexRuntime) cmdClear(ctx sdk.Context) error {
 	s.plan = nil
 	s.planMode = false
 	s.linkedCodex = nil
+	s.lastInjectedAgents = ""
 	s.mu.Unlock()
 	if s.approvals != nil {
 		s.approvals.resetSession()
@@ -1838,6 +2033,10 @@ func (s *codexRuntime) cmdApprovals(ctx sdk.Context, args string) error {
 		return sendCommandOutput(ctx, fmt.Sprintf("Invalid approval policy %q. Valid values: untrusted, on-failure, on-request, never", arg))
 	}
 	s.mu.Lock()
+	if !s.cfg.IsApprovalPolicyAllowed(pol) {
+		s.mu.Unlock()
+		return sendCommandOutput(ctx, fmt.Sprintf("approval_policy '%s' is not permitted by requirements.toml.", pol))
+	}
 	s.cfg.ApprovalPolicy = pol
 	s.mu.Unlock()
 	_ = s.persistPigConfig()
@@ -1856,6 +2055,10 @@ func (s *codexRuntime) cmdSandbox(ctx sdk.Context, args string) error {
 		return sendCommandOutput(ctx, fmt.Sprintf("Invalid sandbox mode %q. Valid values: read-only, workspace-write, danger-full-access", arg))
 	}
 	s.mu.Lock()
+	if !s.cfg.IsSandboxModeAllowed(sb) {
+		s.mu.Unlock()
+		return sendCommandOutput(ctx, fmt.Sprintf("sandbox_mode '%s' is not permitted by requirements.toml.", sb))
+	}
 	s.cfg.SandboxMode = sb
 	s.mu.Unlock()
 	_ = s.persistPigConfig()
@@ -2063,8 +2266,14 @@ func (s *codexRuntime) cmdDebugConfig(ctx sdk.Context) error {
 				name = "user"
 			case "project-codex":
 				name = "project"
+			case "managed-codex":
+				name = "legacy managed_config.toml"
 			}
-			fmt.Fprintf(&b, "   %d. %s (%s) (enabled)\n", idx, name, l.Path)
+			state := "enabled"
+			if l.Disabled {
+				state = "disabled"
+			}
+			fmt.Fprintf(&b, "   %d. %s (%s) (%s)\n", idx, name, l.Path, state)
 			if l.Warning != "" {
 				fmt.Fprintf(&b, "      reason: %s\n", l.Warning)
 			}
@@ -2074,7 +2283,42 @@ func (s *codexRuntime) cmdDebugConfig(ctx sdk.Context) error {
 			b.WriteString("  <none>\n")
 		}
 	}
-	b.WriteString("\nRequirements:\n  <none>\n")
+	b.WriteString("\nRequirements:\n")
+	req := cfg.Requirements
+	var reqLines []string
+	if len(req.AllowedApprovalPolicies) > 0 {
+		reqLines = append(reqLines, "  allowed_approval_policies: "+strings.Join(req.AllowedApprovalPolicies, ", "))
+	}
+	if len(req.AllowedSandboxModes) > 0 {
+		reqLines = append(reqLines, "  allowed_sandbox_modes: "+strings.Join(req.AllowedSandboxModes, ", "))
+	}
+	if len(req.AllowedWebSearchModes) > 0 {
+		reqLines = append(reqLines, "  allowed_web_search_modes: "+strings.Join(req.AllowedWebSearchModes, ", "))
+	}
+	if strings.TrimSpace(req.AdditionalDeveloperInstructions) != "" {
+		reqLines = append(reqLines, "  additional_developer_instructions: present")
+	}
+	if req.EnforceResidency != "" {
+		reqLines = append(reqLines, "  enforce_residency: "+req.EnforceResidency)
+	}
+	if req.HasRules {
+		reqLines = append(reqLines, "  rules: configured")
+	}
+	if len(reqLines) == 0 {
+		if req.Source != "" {
+			fmt.Fprintf(&b, "  source: %s (no active restrictions)\n", req.Source)
+		} else {
+			b.WriteString("  <none>\n")
+		}
+	} else {
+		if req.Source != "" {
+			fmt.Fprintf(&b, "  source: %s\n", req.Source)
+		}
+		for _, rl := range reqLines {
+			b.WriteString(rl)
+			b.WriteByte('\n')
+		}
+	}
 	if len(cfg.AgentsFiles) > 0 {
 		b.WriteString("\nAGENTS.md files:\n")
 		for _, f := range cfg.AgentsFiles {
@@ -2117,28 +2361,50 @@ func (s *codexRuntime) cmdConfig(ctx sdk.Context, _ string) error {
 func (s *codexRuntime) cmdHelp(ctx sdk.Context) error {
 	help := strings.Join([]string{
 		"PiG-Codex Slash Commands:",
-		"  /init                      Generate an AGENTS.md contributor guide for this repository",
-		"  /permissions [preset]      Choose permission preset (read-only | auto | full-access)",
-		"  /review [target]           Review changes (uncommitted | base <branch> | commit <sha> | custom)",
-		"  /status                    Show overview, configuration, and session status",
-		"  /diff [git-diff-args]      Show untracked files and bounded git diff",
-		"  /ps                        List running exec_command background sessions",
-		"  /stop <id|all>             Terminate running exec_command session(s)",
-		"  /mcp                       Manage and inspect MCP servers (built-in)",
-		"  /plugins                   List installed Codex plugins, skills, MCP servers, and commands",
-		"  /skills                    List discovered skills (including Codex plugin skills)",
-		"  /sessions                  List discovered Codex and PiG sessions + live write-back status",
-		"  /takeover [id|new]         Take over a Codex session (with write-back) or switch PiG session",
-		"  /resume [id|new]           Alias for /takeover",
+		"  /model                      Choose model and provider (built-in)",
+		"  /presets [save|run|delete]  Run or save reusable prompt presets",
+		"  /permissions [preset]       Choose permission preset (read-only | auto | full-access)",
+		"  /experimental [enable|...]  Inspect or toggle experimental feature flags",
+		"  /skills                     List discovered skills (including Codex plugin skills)",
+		"  /hooks                      Inspect discovered hooks.json files (trust-gated)",
+		"  /review [target]            Review changes (uncommitted | base <branch> | commit <sha> | custom)",
+		"  /rename [name]              Rename the current thread",
+		"  /new                        Start a new chat during a conversation",
+		"  /archive [list|unarchive]   Archive the current session and start a new chat",
+		"  /resume [id|new]            Alias for /takeover",
+		"  /fork [prompt]              Fork the current chat",
+		"  /worktree [list|switch|add] Inspect, switch, or create git worktrees",
+		"  /init                       Generate an AGENTS.md contributor guide for this repository",
+		"  /compact [instructions]     Summarize conversation to prevent hitting the context limit",
+		"  /recap                      Summarize the current conversation now",
 		"  /plan [toggle|on|off|clear] Toggle plan mode or show current plan steps",
+		"  /agents                     Open the agent command center",
+		"  /btw <question>             Ask an ephemeral side question (/side alias)",
+		"  /copy                       Copy the last assistant response to clipboard",
+		"  /export [path]              Export the conversation as markdown",
+		"  /diff [git-diff-args]       Show untracked files and bounded git diff",
+		"  /mention [path]             Insert @ or mention a workspace file",
+		"  /status                     Show overview, configuration, and session status",
+		"  /warnings [clear]           Show or clear active configuration/runtime warnings",
+		"  /cd <path>                  Change working directory",
+		"  /pwd                        Show current working directory (/cwd alias)",
+		"  /debug-config               Show resolved config layers and provenance",
+		"  /config                     Configure Codex preferences",
+		"  /title [items|reset]        Configure terminal title items",
+		"  /statusline [items|reset]   Configure statusline items",
+		"  /theme [name]               Choose a syntax highlighting theme",
+		"  /mcp                        Manage and inspect MCP servers (built-in)",
+		"  /plugins                    List installed Codex plugins, skills, MCP servers, and commands",
+		"  /rollout                    Print active rollout or session file path",
+		"  /ps                         List running exec_command background sessions",
+		"  /stop <id|all>              Terminate running exec_command session(s) (/clean alias)",
+		"  /clear                      Start a fresh session",
+		"  /quit                       Exit PiG-Codex cleanly (/exit alias)",
+		"  /sessions                   List discovered Codex and PiG sessions + live write-back status",
+		"  /takeover [id|new]          Take over a Codex session (with write-back) or switch PiG session",
 		"  /approvals <policy>         Set approval policy (untrusted|on-failure|on-request|never)",
 		"  /sandbox <mode>             Set sandbox mode (read-only|workspace-write|danger-full-access)",
 		"  /effort <level>             Get or set reasoning effort (none|minimal|low|medium|high|xhigh|max)",
-		"  /statusline [items|reset]   Configure statusline items",
-		"  /warnings [clear]           Show or clear active configuration/runtime warnings",
-		"  /clear                      Start a fresh session",
-		"  /exit                       Exit PiG-Codex cleanly",
-		"  /debug-config               Show resolved config layers and provenance",
 		"  /help                       Show this command reference",
 	}, "\n")
 	return sendCommandOutput(ctx, help)

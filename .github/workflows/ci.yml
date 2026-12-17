@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  PIG_COMMIT: 'e7186534c817a2fde1c085338335a1b5064af8c0' # PiG feat/piglet-lock
+  PIG_COMMIT: 'f60fd482c6cf5add50499e6d4850b88c6f783629' # PiG v0.9.5
 
 jobs:
   check:
@@ -28,7 +28,7 @@ jobs:
       - name: Check out PiG source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: MichaelKinsy/PiG
+          repository: Pi-in-Go/PiG
           ref: ${{ env.PIG_COMMIT }}
           path: .pig-src
           persist-credentials: false

@@ -2,26 +2,372 @@
   "schemaVersion": 1,
   "upstream": {
     "name": "openai/codex",
-    "version": "main",
+    "version": "rust-v0.177.4",
     "repoUrl": "https://github.com/openai/codex",
-    "commit": "b5f14a17b37bfe554022d900ba130227377fc5f1"
+    "commit": "50c90d2e9294930c2a5ee77eb106498f1e2a096e"
   },
   "items": [
-    { "id": "tool:shell_command", "category": "tool", "name": "shell_command", "upstreamRef": "codex-rs/core/src/tools/handlers/shell.rs" },
-    { "id": "tool:apply_patch", "category": "tool", "name": "apply_patch", "upstreamRef": "codex-rs/apply-patch/src/lib.rs" },
-    { "id": "tool:update_plan", "category": "tool", "name": "update_plan", "upstreamRef": "codex-rs/core/src/tools/handlers/plan.rs" },
-    { "id": "tool:view_image", "category": "tool", "name": "view_image", "upstreamRef": "codex-rs/core/src/tools/handlers/view_image.rs" },
-    { "id": "tool:request_user_input", "category": "tool", "name": "request_user_input", "upstreamRef": "codex-rs/core/src/tools/handlers/request_user_input.rs" },
-    { "id": "command:status", "category": "command", "name": "/status", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
-    { "id": "command:diff", "category": "command", "name": "/diff", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
-    { "id": "command:plan", "category": "command", "name": "/plan", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
-    { "id": "command:approvals", "category": "command", "name": "/approvals", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
-    { "id": "command:sandbox", "category": "command", "name": "/sandbox", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
-    { "id": "command:effort", "category": "command", "name": "/effort", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
-    { "id": "command:statusline", "category": "command", "name": "/statusline", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
-    { "id": "command:debug-config", "category": "command", "name": "/debug-config", "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs" },
-    { "id": "config:codex-toml-dropin", "category": "config", "name": "~/.codex/config.toml drop-in", "upstreamRef": "codex-rs/core/src/config/mod.rs" },
-    { "id": "policy:approval-sandbox", "category": "permission", "name": "approval & sandbox policy", "upstreamRef": "codex-rs/core/src/exec_policy.rs" },
-    { "id": "ui:d91-codex-tui", "category": "ui", "name": "D91 Codex TUI frontend", "upstreamRef": "codex-rs/tui/src/app.rs" }
+    {
+      "id": "tool:shell_command",
+      "category": "tool",
+      "name": "shell_command",
+      "upstreamRef": "codex-rs/core/src/tools/handlers/shell.rs"
+    },
+    {
+      "id": "tool:apply_patch",
+      "category": "tool",
+      "name": "apply_patch",
+      "upstreamRef": "codex-rs/apply-patch/src/lib.rs"
+    },
+    {
+      "id": "tool:update_plan",
+      "category": "tool",
+      "name": "update_plan",
+      "upstreamRef": "codex-rs/core/src/tools/handlers/plan.rs"
+    },
+    {
+      "id": "tool:view_image",
+      "category": "tool",
+      "name": "view_image",
+      "upstreamRef": "codex-rs/core/src/tools/handlers/view_image.rs"
+    },
+    {
+      "id": "tool:request_user_input",
+      "category": "tool",
+      "name": "request_user_input",
+      "upstreamRef": "codex-rs/core/src/tools/handlers/request_user_input.rs"
+    },
+    {
+      "id": "command:status",
+      "category": "command",
+      "name": "/status",
+      "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs"
+    },
+    {
+      "id": "command:diff",
+      "category": "command",
+      "name": "/diff",
+      "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs"
+    },
+    {
+      "id": "command:plan",
+      "category": "command",
+      "name": "/plan",
+      "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs"
+    },
+    {
+      "id": "command:approvals",
+      "category": "command",
+      "name": "/approvals",
+      "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs"
+    },
+    {
+      "id": "command:sandbox",
+      "category": "command",
+      "name": "/sandbox",
+      "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs"
+    },
+    {
+      "id": "command:effort",
+      "category": "command",
+      "name": "/effort",
+      "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs"
+    },
+    {
+      "id": "command:statusline",
+      "category": "command",
+      "name": "/statusline",
+      "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs"
+    },
+    {
+      "id": "command:debug-config",
+      "category": "command",
+      "name": "/debug-config",
+      "upstreamRef": "codex-rs/tui/src/bottom_pane/chat_composer.rs"
+    },
+    {
+      "id": "config:codex-toml-dropin",
+      "category": "config",
+      "name": "~/.codex/config.toml drop-in",
+      "upstreamRef": "codex-rs/core/src/config/mod.rs"
+    },
+    {
+      "id": "policy:approval-sandbox",
+      "category": "permission",
+      "name": "approval & sandbox policy",
+      "upstreamRef": "codex-rs/core/src/exec_policy.rs"
+    },
+    {
+      "id": "ui:d91-codex-tui",
+      "category": "ui",
+      "name": "D91 Codex TUI frontend",
+      "upstreamRef": "codex-rs/tui/src/app.rs"
+    },
+    {
+      "id": "model-prompts:prompt:base_model_instructions",
+      "category": "prompt",
+      "name": "base_model_instructions",
+      "description": "Loads model_instructions_file or bundled upstream gpt-6.2-sol instructions_template verbatim into before_agent_start.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:base_model_instructions"
+    },
+    {
+      "id": "model-prompts:prompt:permissions_sandbox_read_only",
+      "category": "prompt",
+      "name": "permissions_sandbox_read_only",
+      "description": "Renders <permissions instructions> with exact upstream read_only.md template and network_access.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:permissions_sandbox_read_only"
+    },
+    {
+      "id": "model-prompts:prompt:permissions_sandbox_workspace_write",
+      "category": "prompt",
+      "name": "permissions_sandbox_workspace_write",
+      "description": "Renders workspace_write.md with writable_roots and denied_read_paths/globs.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:permissions_sandbox_workspace_write"
+    },
+    {
+      "id": "model-prompts:prompt:permissions_sandbox_danger_full_access",
+      "category": "prompt",
+      "name": "permissions_sandbox_danger_full_access",
+      "description": "Renders danger_full_access.md with network_access.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:permissions_sandbox_danger_full_access"
+    },
+    {
+      "id": "model-prompts:prompt:approval_policy_on_request",
+      "category": "prompt",
+      "name": "approval_policy_on_request",
+      "description": "Renders upstream on_request.md escalation, segmentation, and prefix_rule guidance.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:approval_policy_on_request"
+    },
+    {
+      "id": "model-prompts:prompt:approval_policy_on_request_permissions",
+      "category": "prompt",
+      "name": "approval_policy_on_request_permissions",
+      "description": "Embeds and renders on_request_rule_request_permission.md and request_permissions intro.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:approval_policy_on_request_permissions"
+    },
+    {
+      "id": "model-prompts:prompt:approval_policy_unless_trusted",
+      "category": "prompt",
+      "name": "approval_policy_unless_trusted",
+      "description": "Renders upstream unless_trusted.md.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:approval_policy_unless_trusted"
+    },
+    {
+      "id": "model-prompts:prompt:approval_policy_never",
+      "category": "prompt",
+      "name": "approval_policy_never",
+      "description": "Renders upstream never.md forbidding sandbox_permissions.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:approval_policy_never"
+    },
+    {
+      "id": "model-prompts:prompt:approved_command_prefixes",
+      "category": "prompt",
+      "name": "approved_command_prefixes",
+      "description": "Injects persisted approved execpolicy command prefixes into <permissions instructions>.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:approved_command_prefixes"
+    },
+    {
+      "id": "model-prompts:prompt:collaboration_mode_plan",
+      "category": "prompt",
+      "name": "collaboration_mode_plan",
+      "description": "Replaces contradictory prompt with verbatim upstream Plan Mode template and <proposed_plan> rules.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:collaboration_mode_plan"
+    },
+    {
+      "id": "model-prompts:prompt:collaboration_mode_default",
+      "category": "prompt",
+      "name": "collaboration_mode_default",
+      "description": "Emits verbatim upstream <collaboration_mode> Default mode template.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:collaboration_mode_default"
+    },
+    {
+      "id": "model-prompts:prompt:agents_md_user_instructions",
+      "category": "prompt",
+      "name": "agents_md_user_instructions",
+      "description": "Wraps AGENTS.md in upstream '# AGENTS.md instructions for <dir> <INSTRUCTIONS>...</INSTRUCTIONS>' format; still injected via system prompt section rather than user-role WorldState diff.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:agents_md_user_instructions"
+    },
+    {
+      "id": "model-prompts:prompt:environment_context",
+      "category": "prompt",
+      "name": "environment_context",
+      "description": "Renders upstream <environment_context> XML with cwd, shell, current_date, timezone, <network>, and <filesystem>.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:environment_context"
+    },
+    {
+      "id": "model-prompts:prompt:developer_and_managed_instructions",
+      "category": "prompt",
+      "name": "developer_and_managed_instructions",
+      "description": "Loads developer_instructions and model_instructions_file from config.toml; enterprise/managed requirement layers remain unported.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:developer_and_managed_instructions"
+    },
+    {
+      "id": "model-prompts:prompt:compaction_prompts",
+      "category": "prompt",
+      "name": "compaction_prompts",
+      "description": "Registers /compact using compact_prompt override or verbatim upstream SUMMARIZATION_PROMPT.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:compaction_prompts"
+    },
+    {
+      "id": "model-prompts:prompt:update_plan_stripper",
+      "category": "prompt",
+      "name": "update_plan_stripper",
+      "description": "Ports without_update_plan_instructions to strip checklist sections when update_plan is disabled.",
+      "upstreamRef": "STATUS.jsonl:model-prompts:prompt:update_plan_stripper"
+    },
+    {
+      "id": "model-tools:tool:write_stdin",
+      "category": "tool",
+      "name": "write_stdin",
+      "description": "Schema, output_schema, write(250ms)/poll(5000-300000ms) yield windows, and interactive PTY continuation match upstream.",
+      "upstreamRef": "STATUS.jsonl:model-tools:tool:write_stdin"
+    },
+    {
+      "id": "model-tools:tool:request_permissions",
+      "category": "tool",
+      "name": "request_permissions",
+      "description": "Registered with exact upstream schema; grants stored per-turn (reset on turn_end) or per-session in approvalStore.",
+      "upstreamRef": "STATUS.jsonl:model-tools:tool:request_permissions"
+    },
+    {
+      "id": "model-tools:tool:web_search",
+      "category": "tool",
+      "name": "web_search",
+      "description": "Missing PiG host API: sdk.ToolDefinition supports function/grammar tools only; no hosted provider web_search tool spec (ToolSpec::WebSearch) in SDK.",
+      "upstreamRef": "STATUS.jsonl:model-tools:tool:web_search"
+    },
+    {
+      "id": "model-tools:tool:list_mcp_resources",
+      "category": "tool",
+      "name": "list_mcp_resources",
+      "description": "Registered with exact upstream schema, wired to PiG MCP host RPC mcp.listResources via sdk.Context.ListMcpResources.",
+      "upstreamRef": "STATUS.jsonl:model-tools:tool:list_mcp_resources"
+    },
+    {
+      "id": "model-tools:tool:list_mcp_resource_templates",
+      "category": "tool",
+      "name": "list_mcp_resource_templates",
+      "description": "Registered with exact upstream schema, wired to PiG MCP host RPC mcp.listResourceTemplates via sdk.Context.ListMcpResourceTemplates.",
+      "upstreamRef": "STATUS.jsonl:model-tools:tool:list_mcp_resource_templates"
+    },
+    {
+      "id": "model-tools:tool:read_mcp_resource",
+      "category": "tool",
+      "name": "read_mcp_resource",
+      "description": "Registered with exact upstream schema, wired to PiG MCP host RPC mcp.readResource via sdk.Context.ReadMcpResource.",
+      "upstreamRef": "STATUS.jsonl:model-tools:tool:read_mcp_resource"
+    },
+    {
+      "id": "slash-commands:command:rename",
+      "category": "command",
+      "name": "rename",
+      "description": "Registered in upstream order with upstream description; updates PiG session name and linked Codex session_index.jsonl.",
+      "upstreamRef": "STATUS.jsonl:slash-commands:command:rename"
+    },
+    {
+      "id": "slash-commands:command:new",
+      "category": "command",
+      "name": "new",
+      "description": "Registered in upstream order; starts new session, resets plan/approvals, supports inline prompt.",
+      "upstreamRef": "STATUS.jsonl:slash-commands:command:new"
+    },
+    {
+      "id": "slash-commands:command:fork",
+      "category": "command",
+      "name": "fork",
+      "description": "Registered in upstream order; forks current session via ctx.Fork and supports inline prompt.",
+      "upstreamRef": "STATUS.jsonl:slash-commands:command:fork"
+    },
+    {
+      "id": "tui-layout:modal:approval_overlay",
+      "category": "ui",
+      "name": "approval_overlay",
+      "description": "Unboxed upstream exec/patch/permissions approval overlay with real diff preview, + Show details toggle, file destinations, and Esc cancel.",
+      "upstreamRef": "STATUS.jsonl:tui-layout:modal:approval_overlay"
+    },
+    {
+      "id": "execpolicy:rule:amend_allow_prefix_rule",
+      "category": "permission",
+      "name": "amend_allow_prefix_rule",
+      "description": "Appends Starlark prefix_rule(pattern=[...], decision=\"allow\") to Pig-owned rules/default.rules.",
+      "upstreamRef": "STATUS.jsonl:execpolicy:rule:amend_allow_prefix_rule"
+    },
+    {
+      "id": "sandboxing:os:macos_seatbelt_profile",
+      "category": "permission",
+      "name": "macos_seatbelt_profile",
+      "description": "Seatbelt profile with [sandbox_workspace_write] writable_roots, network_access, exclude_slash_tmp, exclude_tmpdir_env_var, and protected metadata + gitdir.",
+      "upstreamRef": "STATUS.jsonl:sandboxing:os:macos_seatbelt_profile"
+    },
+    {
+      "id": "sandboxing:os:linux_bwrap_landlock",
+      "category": "permission",
+      "name": "linux_bwrap_landlock",
+      "description": "Bubblewrap sandbox with --unshare-net, writable_roots, exclude_slash_tmp/exclude_tmpdir_env_var, read-only subpaths, and cross-process synthetic mount registry.",
+      "upstreamRef": "STATUS.jsonl:sandboxing:os:linux_bwrap_landlock"
+    },
+    {
+      "id": "tui-keys:key:toggle_shortcuts_question_mark",
+      "category": "keybind",
+      "name": "toggle_shortcuts_question_mark",
+      "description": "3-column responsive Keyboard shortcuts overlay matching codex-rs/tui/src/bottom_pane/shortcut_overlay.rs.",
+      "upstreamRef": "STATUS.jsonl:tui-keys:key:toggle_shortcuts_question_mark"
+    },
+    {
+      "id": "slash-commands:command:mention",
+      "category": "command",
+      "name": "mention",
+      "description": "Pastes @ or validated workspace @path into composer in UI mode, or prints bounded workspace file reference.",
+      "upstreamRef": "STATUS.jsonl:slash-commands:command:mention"
+    },
+    {
+      "id": "slash-commands:command:recap",
+      "category": "command",
+      "name": "recap",
+      "description": "Summarizes current branch conversation via ctx.Complete with deterministic branch/plan recap fallback.",
+      "upstreamRef": "STATUS.jsonl:slash-commands:command:recap"
+    },
+    {
+      "id": "slash-commands:command:btw",
+      "category": "command",
+      "name": "btw",
+      "description": "Implements /btw and /side ephemeral side questions via ctx.Complete without polluting main conversation context.",
+      "upstreamRef": "STATUS.jsonl:slash-commands:command:btw"
+    },
+    {
+      "id": "slash-commands:command:worktree",
+      "category": "command",
+      "name": "worktree",
+      "description": "Lists, switches, and creates git worktrees (read-only sandbox gated) using ScrubHelperEnv.",
+      "upstreamRef": "STATUS.jsonl:slash-commands:command:worktree"
+    },
+    {
+      "id": "slash-commands:command:archive",
+      "category": "command",
+      "name": "archive",
+      "description": "Archives sessions in Pig-owned config.json (keeping ~/.codex read-only), starts new session, and supports list/unarchive.",
+      "upstreamRef": "STATUS.jsonl:slash-commands:command:archive"
+    },
+    {
+      "id": "slash-commands:command:presets",
+      "category": "command",
+      "name": "presets",
+      "description": "Loads read-only [tui.quick_dials] and manages/runs reusable prompt presets in Pig-owned config.json.",
+      "upstreamRef": "STATUS.jsonl:slash-commands:command:presets"
+    },
+    {
+      "id": "slash-commands:command:experimental",
+      "category": "command",
+      "name": "experimental",
+      "description": "Inspects [features] from config.toml and toggles experimental flags in Pig-owned config.json.",
+      "upstreamRef": "STATUS.jsonl:slash-commands:command:experimental"
+    },
+    {
+      "id": "slash-commands:command:hooks",
+      "category": "command",
+      "name": "hooks",
+      "description": "Discovers and inspects ~/.codex/hooks.json and trust-gated project .codex/hooks.json read-only.",
+      "upstreamRef": "STATUS.jsonl:slash-commands:command:hooks"
+    }
   ]
 }

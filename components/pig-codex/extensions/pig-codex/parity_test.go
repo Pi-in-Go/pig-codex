@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 func canonicalJSON(t *testing.T, v any) []byte {
@@ -113,6 +115,7 @@ func TestPromptTemplatesMatchPinnedUpstreamFixtures(t *testing.T) {
 		{"approval_on_request_rule_request_permission", ApprovalOnRequestPermRuleTemplate, "approval_on_request_rule_request_permission.md"},
 		{"approval_unless_trusted", ApprovalUnlessTrustedTemplate, "approval_unless_trusted.md"},
 		{"approval_never", ApprovalNeverTemplate, "approval_never.md"},
+		{"approval_never_full_access", ApprovalNeverFullAccessTemplate, "approval_never_full_access.md"},
 		{"approved_prefixes", ApprovedPrefixesTemplate, "approved_prefixes.md"},
 		{"compact_prompt", CompactSummarizationPromptTemplate, "compact_prompt.md"},
 		{"compact_summary_prefix", CompactSummaryPrefixTemplate, "compact_summary_prefix.md"},
@@ -139,6 +142,8 @@ func TestPromptAssemblyAndPlanModeContradictionFixed(t *testing.T) {
 	rt.cfg.SandboxMode = SandboxWorkspaceWrite
 	rt.cfg.ApprovalPolicy = ApprovalOnRequest
 	rt.cfg.DeveloperInstructions = "Custom developer rule."
+	rt.cfg.ManagedDeveloperInstructions = "Enterprise policy rule."
+	rt.cfg.Requirements.AdditionalDeveloperInstructions = "Extra compliance rule."
 	rt.agentsText = "Follow repo tests."
 
 	// Default mode prompt assembly
@@ -151,16 +156,30 @@ func TestPromptAssemblyAndPlanModeContradictionFixed(t *testing.T) {
 		"The writable root is `/workspace/demo`.",
 		"</permissions instructions>",
 		"<collaboration_mode># Collaboration Mode: Default",
-		"Custom developer rule.",
+		"<managed_developer_instructions>",
+		"Enterprise policy rule.",
+		"Extra compliance rule.",
+		"</managed_developer_instructions>",
+		"<developer_instructions>\nCustom developer rule.\n</developer_instructions>",
 		"<environment_context>",
 		"<cwd>/workspace/demo</cwd>",
 		"<filesystem><workspace_roots><root>/workspace/demo</root></workspace_roots>",
-		"# AGENTS.md instructions for /workspace/demo",
-		"<INSTRUCTIONS>\nFollow repo tests.\n</INSTRUCTIONS>",
 	} {
 		if !strings.Contains(defaultPrompt, want) {
 			t.Errorf("default prompt missing %q", want)
 		}
+	}
+	// AGENTS.md is injected via user-role WorldState diff (before_agent_start message),
+	// NOT in the system prompt section.
+	if strings.Contains(defaultPrompt, "# AGENTS.md instructions") || strings.Contains(defaultPrompt, "Follow repo tests.") {
+		t.Errorf("system prompt must not embed AGENTS.md user instructions")
+	}
+	agentsDiff1 := rt.nextAgentsUserInstructionsDiff()
+	if !strings.Contains(agentsDiff1, "# AGENTS.md instructions for /workspace/demo") || !strings.Contains(agentsDiff1, "<INSTRUCTIONS>\nFollow repo tests.\n</INSTRUCTIONS>") {
+		t.Fatalf("unexpected initial AGENTS.md WorldState diff: %q", agentsDiff1)
+	}
+	if agentsDiff2 := rt.nextAgentsUserInstructionsDiff(); agentsDiff2 != "" {
+		t.Fatalf("expected empty AGENTS.md diff when unchanged, got %q", agentsDiff2)
 	}
 
 	// Plan mode prompt assembly — must match upstream Plan Mode and forbid update_plan.
@@ -1739,5 +1758,566 @@ func TestNoOSSandboxWindowsOrdinaryMutatingCommand(t *testing.T) {
 		if v.Decision != tc.want {
 			t.Errorf("no-OS-sandbox EvaluateShellCommand(%s, %s, touch) = %s, want %s", tc.policy, tc.sandbox, v.Decision, tc.want)
 		}
+	}
+}
+
+func TestPermissionsInstructionsNeverFullAccessAndRestrictedNetwork(t *testing.T) {
+	// DangerFullAccess + NetworkAccess=enabled + Never omits sandbox_permissions escalation guidance (#66456).
+	full := RenderPermissionsInstructions(PermissionsPromptOptions{
+		SandboxMode:    SandboxDangerFullAccess,
+		ApprovalPolicy: ApprovalNever,
+		NetworkAccess:  "enabled",
+	})
+	if strings.Contains(full, "sandbox_permissions") {
+		t.Fatalf("expected full-access + network-enabled + never to omit sandbox_permissions guidance, got:\n%s", full)
+	}
+	if !strings.Contains(full, "Approval policy is currently never.") {
+		t.Fatalf("expected full-access + never text, got:\n%s", full)
+	}
+
+	// DangerFullAccess + NetworkAccess=restricted + Never keeps sandbox_permissions warning (#66514).
+	restricted := RenderPermissionsInstructions(PermissionsPromptOptions{
+		SandboxMode:    SandboxDangerFullAccess,
+		ApprovalPolicy: ApprovalNever,
+		NetworkAccess:  "restricted",
+	})
+	if !strings.Contains(restricted, "Do not provide the `sandbox_permissions`") {
+		t.Fatalf("expected network-restricted + never to keep sandbox_permissions warning, got:\n%s", restricted)
+	}
+}
+
+func TestExecShellTypeReuse(t *testing.T) {
+	// Matching shell type reuses the resolved session shell path (#66442).
+	argv := resolveExecArgv("linux", "bash", "echo ok", nil, func() string { return "/opt/custom/bash" })
+	if len(argv) != 3 || argv[0] != "/opt/custom/bash" || argv[1] != "-lc" || argv[2] != "echo ok" {
+		t.Fatalf("expected matching shell type to reuse /opt/custom/bash, got %v", argv)
+	}
+	// Mismatched shell type uses requested shell.
+	argvZsh := resolveExecArgv("linux", "/bin/zsh", "echo ok", nil, func() string { return "/bin/bash" })
+	if len(argvZsh) != 3 || argvZsh[0] != "/bin/zsh" {
+		t.Fatalf("expected mismatched shell type to use /bin/zsh, got %v", argvZsh)
+	}
+}
+
+func TestUnblockedSlashCommandsAndHostBlockedNotices(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	codexHome := filepath.Join(home, ".codex")
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("PIG_CODING_AGENT_DIR", filepath.Join(home, ".pig", "agent"))
+	pigCfg := filepath.Join(home, ".config", "pig-codex", "config.json")
+	t.Setenv("PIG_CODEX_CONFIG", pigCfg)
+
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(codexHome), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "notes.txt"), []byte("hello world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Seed read-only ~/.codex/config.toml + hooks.json + untrusted project .codex/hooks.json.
+	tomlBytes := []byte("[features]\nmulti_agent_v2 = true\n\n[tui.quick_dials.\"1\"]\ninput = \"summarize repo\"\n")
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), tomlBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "hooks.json"), []byte(`{"hooks":{"PreToolUse":[]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, ".codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".codex", "hooks.json"), []byte(`{"hooks":{"PostToolUse":[]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Initialize git repo for /worktree and /diff tests.
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit(ws, "init", "-b", "main")
+	runGit(ws, "add", "notes.txt")
+	runGit(ws, "commit", "-m", "init")
+
+	h, cleanup := startExtensionHarness(t, ws)
+	defer cleanup()
+	h.sendRequest("ev-start", map[string]any{
+		"method":     "event",
+		"event":      "session_start",
+		"handler_id": h.handlers["session_start"],
+		"args":       map[string]any{},
+	})
+
+	// 1. /mention pastes @ in UI mode, and @notes.txt when given path; blocks path traversal.
+	h.sendRequest("cmd-mention-bare", map[string]any{"method": "command", "tool": "mention", "args": ""})
+	h.mu.Lock()
+	ed1 := h.editorText
+	h.mu.Unlock()
+	if ed1 != "@" {
+		t.Fatalf("expected /mention to paste @ into editor, got %q", ed1)
+	}
+	h.sendRequest("cmd-mention-file", map[string]any{"method": "command", "tool": "mention", "args": "notes.txt"})
+	h.mu.Lock()
+	ed2 := h.editorText
+	h.mu.Unlock()
+	if !strings.Contains(ed2, "@notes.txt") {
+		t.Fatalf("expected /mention notes.txt to paste @notes.txt, got %q", ed2)
+	}
+	h.sendRequest("cmd-mention-escape", map[string]any{"method": "command", "tool": "mention", "args": "../outside.txt"})
+	if !strings.Contains(h.lastOutput(), "Cannot mention") {
+		t.Fatalf("expected path escape rejection, got %q", h.lastOutput())
+	}
+
+	// 2. /recap (deterministic branch summary when offline, and LLM summary when complete succeeds).
+	h.mu.Lock()
+	h.branchEntries = []sdk.BranchEntry{
+		{Type: "message", Role: "user", Content: "Implement parser"},
+		{Type: "message", Role: "assistant", Content: "Parser implemented and tested."},
+	}
+	h.mu.Unlock()
+	h.sendRequest("cmd-recap-offline", map[string]any{"method": "command", "tool": "recap", "args": ""})
+	if !strings.Contains(h.lastOutput(), "1 user, 1 assistant") {
+		t.Fatalf("unexpected offline /recap output: %q", h.lastOutput())
+	}
+	h.mu.Lock()
+	h.completeText = "LLM summary: parser done."
+	h.mu.Unlock()
+	h.sendRequest("cmd-recap-llm", map[string]any{"method": "command", "tool": "recap", "args": ""})
+	if !strings.Contains(h.lastOutput(), "LLM summary: parser done.") {
+		t.Fatalf("unexpected LLM /recap output: %q", h.lastOutput())
+	}
+
+	// 3. /btw and /side call Complete without adding user turn to main thread.
+	h.mu.Lock()
+	h.completeText = "Side answer: check config.go"
+	userBefore := len(h.userMessages)
+	h.mu.Unlock()
+	h.sendRequest("cmd-btw", map[string]any{"method": "command", "tool": "btw", "args": "where is config?"})
+	if !strings.Contains(h.lastOutput(), "Side answer: check config.go") {
+		t.Fatalf("unexpected /btw output: %q", h.lastOutput())
+	}
+	h.sendRequest("cmd-side", map[string]any{"method": "command", "tool": "side", "args": "quick check"})
+	if !strings.Contains(h.lastOutput(), "Side answer: check config.go") {
+		t.Fatalf("unexpected /side output: %q", h.lastOutput())
+	}
+	h.mu.Lock()
+	userAfter := len(h.userMessages)
+	h.mu.Unlock()
+	if userAfter != userBefore {
+		t.Fatalf("/btw or /side unexpectedly sent main user message")
+	}
+
+	// 4. /presets (reads [tui.quick_dials] and saves/runs/deletes in Pig config only).
+	h.sendRequest("cmd-presets-save", map[string]any{"method": "command", "tool": "presets", "args": "save 2 audit tests"})
+	if !strings.Contains(h.lastOutput(), `Saved preset "2"`) {
+		t.Fatalf("unexpected /presets save output: %q", h.lastOutput())
+	}
+	h.sendRequest("cmd-presets-run", map[string]any{"method": "command", "tool": "presets", "args": "run 2"})
+	h.mu.Lock()
+	gotUserMsgs := slices.Clone(h.userMessages)
+	h.mu.Unlock()
+	if len(gotUserMsgs) == 0 || gotUserMsgs[len(gotUserMsgs)-1] != "audit tests" {
+		t.Fatalf("expected /presets run 2 to submit 'audit tests', got %v", gotUserMsgs)
+	}
+	h.sendRequest("cmd-presets-del", map[string]any{"method": "command", "tool": "presets", "args": "delete 2"})
+	if !strings.Contains(h.lastOutput(), `Deleted preset "2"`) {
+		t.Fatalf("unexpected /presets delete output: %q", h.lastOutput())
+	}
+
+	// 5. /experimental toggles feature flags in Pig config only.
+	h.sendRequest("cmd-exp-enable", map[string]any{"method": "command", "tool": "experimental", "args": "enable js_repl"})
+	if !strings.Contains(h.lastOutput(), "js_repl set to true") {
+		t.Fatalf("unexpected /experimental enable output: %q", h.lastOutput())
+	}
+
+	// 6. /hooks respects project trust (#68): user hooks loaded, untrusted project hooks ignored.
+	h.sendRequest("cmd-hooks", map[string]any{"method": "command", "tool": "hooks", "args": ""})
+	if !strings.Contains(h.lastOutput(), "PreToolUse") || !strings.Contains(h.lastOutput(), "ignored: project not trusted") {
+		t.Fatalf("unexpected /hooks trust-gated output: %q", h.lastOutput())
+	}
+
+	// 7. /worktree list, add, and switch.
+	h.sendRequest("cmd-wt-list", map[string]any{"method": "command", "tool": "worktree", "args": "list"})
+	if !strings.Contains(h.lastOutput(), "[main]") && !strings.Contains(h.lastOutput(), "main") {
+		t.Fatalf("unexpected /worktree list output: %q", h.lastOutput())
+	}
+	h.sendRequest("cmd-wt-add", map[string]any{"method": "command", "tool": "worktree", "args": "add .wt-feat feat-wt"})
+	if !strings.Contains(h.lastOutput(), "Switched worktree directory to") {
+		t.Fatalf("unexpected /worktree add output: %q", h.lastOutput())
+	}
+	h.sendRequest("cmd-wt-switch", map[string]any{"method": "command", "tool": "worktree", "args": "switch main"})
+	if !strings.Contains(h.lastOutput(), "Switched worktree directory to") {
+		t.Fatalf("unexpected /worktree switch output: %q", h.lastOutput())
+	}
+
+	// 8. /archive persists archived session in Pig config, starts new session, supports list/unarchive.
+	h.mu.Lock()
+	h.selectQueue = append(h.selectQueue, "Yes, archive")
+	beforeNew := h.newSessionCalls
+	h.mu.Unlock()
+	h.sendRequest("cmd-archive", map[string]any{"method": "command", "tool": "archive", "args": ""})
+	h.mu.Lock()
+	afterNew := h.newSessionCalls
+	h.mu.Unlock()
+	if afterNew != beforeNew+1 {
+		t.Fatalf("expected /archive to start new session, newSessionCalls %d -> %d", beforeNew, afterNew)
+	}
+	h.sendRequest("cmd-archive-list", map[string]any{"method": "command", "tool": "archive", "args": "list"})
+	if !strings.Contains(h.lastOutput(), "test-session-1") {
+		t.Fatalf("expected archived session test-session-1 in list, got %q", h.lastOutput())
+	}
+	h.sendRequest("cmd-archive-unarchive", map[string]any{"method": "command", "tool": "archive", "args": "unarchive test-session-1"})
+	if !strings.Contains(h.lastOutput(), "Unarchived session test-session-1") {
+		t.Fatalf("expected unarchive confirmation, got %q", h.lastOutput())
+	}
+
+	// 9. /help includes new real commands; host-blocked commands emit honest notices.
+	h.sendRequest("cmd-help", map[string]any{"method": "command", "tool": "help", "args": ""})
+	for _, want := range []string{"/mention", "/recap", "/btw", "/worktree", "/archive", "/presets", "/experimental", "/hooks"} {
+		if !strings.Contains(h.lastOutput(), want) {
+			t.Fatalf("/help missing %s", want)
+		}
+	}
+	for _, blocked := range []string{"keymap", "vim", "usage", "apps", "daemon", "voice"} {
+		h.sendRequest("cmd-blocked-"+blocked, map[string]any{"method": "command", "tool": blocked, "args": ""})
+		if !strings.Contains(h.lastOutput(), "does not provide /"+blocked) {
+			t.Fatalf("expected honest notice for /%s, got %q", blocked, h.lastOutput())
+		}
+	}
+
+	// 10. ~/.codex/config.toml remains byte-identical (strictly read-only).
+	afterToml, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterToml) != string(tomlBytes) {
+		t.Fatalf("~/.codex/config.toml was mutated!")
+	}
+}
+
+func setTestSystemConfigDir(t *testing.T, dir string) {
+	t.Helper()
+	prev := systemConfigDirOverride
+	systemConfigDirOverride = dir
+	t.Cleanup(func() {
+		systemConfigDirOverride = prev
+	})
+}
+
+func TestAgentsMDInjectedAsUserRoleWorldStateDiff(t *testing.T) {
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws1 := t.TempDir()
+	ws2 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws1, "AGENTS.md"), []byte("Rule one for ws1.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws2, "AGENTS.md"), []byte("Rule two for ws2.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	canonWS1, err := filepath.EvalSymlinks(ws1)
+	if err != nil {
+		canonWS1 = ws1
+	}
+	canonWS2, err := filepath.EvalSymlinks(ws2)
+	if err != nil {
+		canonWS2 = ws2
+	}
+	userTOML := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n[projects.%q]\ntrust_level = \"trusted\"\n", canonWS1, canonWS2)
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(userTOML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("PIG_CODEX_CONFIG", filepath.Join(home, ".config", "pig-codex", "config.json"))
+	setTestSystemConfigDir(t, t.TempDir())
+
+	h, cleanup := startExtensionHarness(t, ws1)
+	defer cleanup()
+	h.sendRequest("ev-start", map[string]any{
+		"method":     "event",
+		"event":      "session_start",
+		"handler_id": h.handlers["session_start"],
+		"args":       map[string]any{},
+	})
+
+	emitBeforeAgentStart := func(id, prompt string) map[string]any {
+		t.Helper()
+		return h.sendRequest(id, map[string]any{
+			"method":     "event",
+			"event":      "before_agent_start",
+			"handler_id": h.handlers["before_agent_start"],
+			"args": map[string]any{
+				"messageType": "user",
+				"prompt":      prompt,
+				"systemPromptOptions": map[string]any{
+					"sections": map[string]any{"base": "base"},
+				},
+			},
+		})
+	}
+
+	// Turn 1: injects AGENTS.md as hidden custom message (converted to user role by PiG)
+	// and does NOT duplicate it in the codex system prompt section.
+	r1 := emitBeforeAgentStart("bas-1", "first")
+	sections1, _ := r1["_pigPromptSections"].(map[string]any)
+	codexSec1, _ := sections1["codex"].(string)
+	if strings.Contains(codexSec1, "Rule one for ws1.") || strings.Contains(codexSec1, "# AGENTS.md instructions") {
+		t.Fatalf("system prompt section must not contain AGENTS.md: %q", codexSec1)
+	}
+	pr1, _ := r1["_pigPromptResult"].(map[string]any)
+	msg1, _ := pr1["message"].(map[string]any)
+	if msg1 == nil {
+		t.Fatalf("expected user-role AGENTS.md message on turn 1, got %+v", r1)
+	}
+	if ct, _ := msg1["customType"].(string); ct != "codex-agents-md" {
+		t.Fatalf("unexpected customType: %q", ct)
+	}
+	if disp, _ := msg1["display"].(bool); disp {
+		t.Fatalf("expected display=false for injected AGENTS.md message")
+	}
+	content1, _ := msg1["content"].(string)
+	if !strings.Contains(content1, "# AGENTS.md instructions for "+ws1) || !strings.Contains(content1, "Rule one for ws1.") {
+		t.Fatalf("unexpected AGENTS.md content: %q", content1)
+	}
+
+	// Turn 2 (unchanged WorldState): must emit no duplicate message.
+	r2 := emitBeforeAgentStart("bas-2", "second")
+	if r2["_pigPromptResult"] != nil {
+		t.Fatalf("expected nil _pigPromptResult on unchanged turn 2, got %+v", r2["_pigPromptResult"])
+	}
+
+	// /cd to ws2: WorldState diff triggers new user-role injection on next turn.
+	h.sendRequest("cmd-cd", map[string]any{"method": "command", "tool": "cd", "args": ws2})
+	r3 := emitBeforeAgentStart("bas-3", "third")
+	pr3, _ := r3["_pigPromptResult"].(map[string]any)
+	msg3, _ := pr3["message"].(map[string]any)
+	if msg3 == nil {
+		t.Fatalf("expected new AGENTS.md message after /cd to ws2, got %+v", r3)
+	}
+	content3, _ := msg3["content"].(string)
+	if !strings.Contains(content3, "# AGENTS.md instructions for "+ws2) || !strings.Contains(content3, "Rule two for ws2.") {
+		t.Fatalf("unexpected ws2 AGENTS.md content: %q", content3)
+	}
+
+	// Resuming a session whose branch already holds content1 for ws1 must suppress re-injection.
+	hResume, cleanupResume := startExtensionHarness(t, ws1)
+	defer cleanupResume()
+	hResume.mu.Lock()
+	hResume.branchEntries = []sdk.BranchEntry{{Type: "custom_message", Content: content1}}
+	hResume.mu.Unlock()
+	hResume.sendRequest("ev-restart", map[string]any{
+		"method":     "event",
+		"event":      "session_start",
+		"handler_id": hResume.handlers["session_start"],
+		"args":       map[string]any{},
+	})
+	r4 := hResume.sendRequest("bas-4", map[string]any{
+		"method":     "event",
+		"event":      "before_agent_start",
+		"handler_id": hResume.handlers["before_agent_start"],
+		"args": map[string]any{
+			"messageType":         "user",
+			"prompt":              "resumed",
+			"systemPromptOptions": map[string]any{"sections": map[string]any{"base": "base"}},
+		},
+	})
+	if r4["_pigPromptResult"] != nil {
+		t.Fatalf("expected no duplicate AGENTS.md injection when branch already contains it, got %+v", r4["_pigPromptResult"])
+	}
+
+	// /tree rewind (session_tree) to a branch without AGENTS.md resets lastInjectedAgents so AGENTS.md re-injects cleanly.
+	h.sendRequest("ev-tree-rewind", map[string]any{
+		"method":     "event",
+		"event":      sdk.EventSessionTree,
+		"handler_id": h.handlers[sdk.EventSessionTree],
+		"args":       map[string]any{},
+	})
+	rRewind := emitBeforeAgentStart("bas-rewind", "after rewind")
+	prRewind, _ := rRewind["_pigPromptResult"].(map[string]any)
+	msgRewind, _ := prRewind["message"].(map[string]any)
+	if msgRewind == nil {
+		t.Fatalf("expected AGENTS.md re-injection after session_tree rewind, got %+v", rRewind)
+	}
+	if contentRewind, _ := msgRewind["content"].(string); !strings.Contains(contentRewind, "Rule two for ws2.") {
+		t.Fatalf("unexpected rewound AGENTS.md content: %q", contentRewind)
+	}
+}
+
+func TestManagedConfigAndRequirementsLayerEnforcement(t *testing.T) {
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	sysDir := t.TempDir()
+	ws := t.TempDir()
+	if err := os.MkdirAll(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	userTOML := "model = \"user-model\"\napproval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\ndeveloper_instructions = \"User dev guidance.\"\n"
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(userTOML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	managedTOML := "developer_instructions = \"Managed corp policy.\"\n"
+	managedPath := filepath.Join(sysDir, "managed_config.toml")
+	if err := os.WriteFile(managedPath, []byte(managedTOML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reqTOML := strings.Join([]string{
+		`allowed_approval_policies = ["untrusted", "on-request"]`,
+		`allowed_sandbox_modes = ["read-only", "workspace-write"]`,
+		`allowed_web_search_modes = ["disabled"]`,
+		`additional_developer_instructions = "Follow compliance audit rules."`,
+		`enforce_residency = "us"`,
+	}, "\n") + "\n"
+	reqPath := filepath.Join(sysDir, "requirements.toml")
+	if err := os.WriteFile(reqPath, []byte(reqTOML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	managedHashBefore := fileSHA256(t, managedPath)
+	reqHashBefore := fileSHA256(t, reqPath)
+
+	pigCfg := filepath.Join(home, ".config", "pig-codex", "config.json")
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("PIG_CODEX_CONFIG", pigCfg)
+	setTestSystemConfigDir(t, sysDir)
+
+	// LoadConfig clamps disallowed approval_policy=never -> untrusted and
+	// disallowed sandbox_mode=danger-full-access -> read-only (strictest allowed).
+	cfg := LoadConfig(ws, home)
+	if cfg.ApprovalPolicy != ApprovalUntrusted {
+		t.Fatalf("expected approval_policy clamped to untrusted, got %q", cfg.ApprovalPolicy)
+	}
+	if cfg.SandboxMode != SandboxReadOnly {
+		t.Fatalf("expected sandbox_mode clamped to read-only, got %q", cfg.SandboxMode)
+	}
+	if cfg.DeveloperInstructions != "User dev guidance." {
+		t.Fatalf("unexpected user developer_instructions: %q", cfg.DeveloperInstructions)
+	}
+	if cfg.ManagedDeveloperInstructions != "Managed corp policy." {
+		t.Fatalf("unexpected managed developer_instructions: %q", cfg.ManagedDeveloperInstructions)
+	}
+	if cfg.Requirements.AdditionalDeveloperInstructions != "Follow compliance audit rules." {
+		t.Fatalf("unexpected requirements additional_developer_instructions: %q", cfg.Requirements.AdditionalDeveloperInstructions)
+	}
+
+	h, cleanup := startExtensionHarness(t, ws)
+	defer cleanup()
+	h.sendRequest("ev-start", map[string]any{
+		"method":     "event",
+		"event":      "session_start",
+		"handler_id": h.handlers["session_start"],
+		"args":       map[string]any{},
+	})
+
+	// System prompt contains <managed_developer_instructions> and <developer_instructions>.
+	bas := h.sendRequest("bas-managed", map[string]any{
+		"method":     "event",
+		"event":      "before_agent_start",
+		"handler_id": h.handlers["before_agent_start"],
+		"args": map[string]any{
+			"messageType":         "user",
+			"prompt":              "hi",
+			"systemPromptOptions": map[string]any{"sections": map[string]any{"base": "base"}},
+		},
+	})
+	sections, _ := bas["_pigPromptSections"].(map[string]any)
+	codexPrompt, _ := sections["codex"].(string)
+	for _, want := range []string{
+		"<managed_developer_instructions>",
+		"Managed corp policy.",
+		"Follow compliance audit rules.",
+		"</managed_developer_instructions>",
+		"<developer_instructions>\nUser dev guidance.\n</developer_instructions>",
+	} {
+		if !strings.Contains(codexPrompt, want) {
+			t.Fatalf("system prompt missing %q", want)
+		}
+	}
+
+	// /approvals, /sandbox, /permissions reject disallowed changes while allowing permitted ones.
+	h.sendRequest("cmd-app-never", map[string]any{"method": "command", "tool": "approvals", "args": "never"})
+	if !strings.Contains(h.lastOutput(), "not permitted by requirements.toml") || h.codexState().ApprovalPolicy != string(ApprovalUntrusted) {
+		t.Fatalf("expected /approvals never rejected by requirements.toml; out=%q state=%q", h.lastOutput(), h.codexState().ApprovalPolicy)
+	}
+	h.sendRequest("cmd-sb-full", map[string]any{"method": "command", "tool": "sandbox", "args": "danger-full-access"})
+	if !strings.Contains(h.lastOutput(), "not permitted by requirements.toml") || h.codexState().SandboxMode != string(SandboxReadOnly) {
+		t.Fatalf("expected /sandbox danger-full-access rejected; out=%q state=%q", h.lastOutput(), h.codexState().SandboxMode)
+	}
+	h.sendRequest("cmd-perm-full", map[string]any{"method": "command", "tool": "permissions", "args": "full-access"})
+	if !strings.Contains(h.lastOutput(), "not permitted by requirements.toml") {
+		t.Fatalf("expected /permissions full-access rejected; out=%q", h.lastOutput())
+	}
+	h.sendRequest("cmd-perm-auto", map[string]any{"method": "command", "tool": "permissions", "args": "auto"})
+	if h.codexState().ApprovalPolicy != string(ApprovalOnRequest) || h.codexState().SandboxMode != string(SandboxWorkspaceWrite) {
+		t.Fatalf("expected permitted /permissions auto to succeed, got %+v", h.codexState())
+	}
+
+	// /debug-config shows legacy managed_config.toml and Requirements constraints.
+	h.sendRequest("cmd-debug", map[string]any{"method": "command", "tool": "debug-config", "args": ""})
+	dbg := h.lastOutput()
+	for _, want := range []string{
+		"legacy managed_config.toml",
+		"allowed_approval_policies: untrusted, on-request",
+		"allowed_sandbox_modes: read-only, workspace-write",
+		"additional_developer_instructions: present",
+		"enforce_residency: us",
+	} {
+		if !strings.Contains(dbg, want) {
+			t.Fatalf("/debug-config missing %q in:\n%s", want, dbg)
+		}
+	}
+
+	// Malformed requirements.toml fails closed to untrusted + read-only.
+	badSys := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badSys, "requirements.toml"), []byte("broken = [\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setTestSystemConfigDir(t, badSys)
+	badCfg := LoadConfig(ws, home)
+	if badCfg.ApprovalPolicy != ApprovalUntrusted || badCfg.SandboxMode != SandboxReadOnly {
+		t.Fatalf("malformed requirements.toml must fail closed, got approval=%q sandbox=%q", badCfg.ApprovalPolicy, badCfg.SandboxMode)
+	}
+
+	// Malformed managed_config.toml fails closed to untrusted + read-only.
+	badManagedSys := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badManagedSys, "managed_config.toml"), []byte("broken = [\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setTestSystemConfigDir(t, badManagedSys)
+	badManagedCfg := LoadConfig(ws, home)
+	if badManagedCfg.ApprovalPolicy != ApprovalUntrusted || badManagedCfg.SandboxMode != SandboxReadOnly {
+		t.Fatalf("malformed managed_config.toml must fail closed, got approval=%q sandbox=%q", badManagedCfg.ApprovalPolicy, badManagedCfg.SandboxMode)
+	}
+
+	// Unreadable managed_config.toml (e.g. directory) fails closed to untrusted + read-only.
+	unreadableManagedSys := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(unreadableManagedSys, "managed_config.toml"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setTestSystemConfigDir(t, unreadableManagedSys)
+	unreadableManagedCfg := LoadConfig(ws, home)
+	if unreadableManagedCfg.ApprovalPolicy != ApprovalUntrusted || unreadableManagedCfg.SandboxMode != SandboxReadOnly {
+		t.Fatalf("unreadable managed_config.toml must fail closed, got approval=%q sandbox=%q", unreadableManagedCfg.ApprovalPolicy, unreadableManagedCfg.SandboxMode)
+	}
+
+	// PIG_CODEX_SYSTEM_DIR env var cannot bypass the system config directory.
+	setTestSystemConfigDir(t, "")
+	t.Setenv("PIG_CODEX_SYSTEM_DIR", t.TempDir())
+	if got := ResolveSystemCodexDir(); got != "/etc/codex" && !strings.HasSuffix(got, `OpenAI\Codex`) {
+		t.Fatalf("PIG_CODEX_SYSTEM_DIR env var bypassed system dir: got %q", got)
+	}
+
+	if fileSHA256(t, managedPath) != managedHashBefore || fileSHA256(t, reqPath) != reqHashBefore {
+		t.Fatalf("managed_config.toml or requirements.toml was mutated")
 	}
 }
