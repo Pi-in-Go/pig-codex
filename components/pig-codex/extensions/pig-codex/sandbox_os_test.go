@@ -1760,3 +1760,60 @@ func TestSavedApprovalAndPrefixRuleParity15Cases(t *testing.T) {
 		}
 	})
 }
+
+// TestOverlappingSeatbeltGrantsPreserveWriteRestrictions verifies that when a
+// broader writable root overlaps a narrower root (e.g. WorkspaceRoot and a
+// nested WritableRoots entry, or a nested .git/.codex/ReadOnlySubpath), the
+// broader root inherits the child's exclusions (#67096).
+func TestOverlappingSeatbeltGrantsPreserveWriteRestrictions(t *testing.T) {
+	parent := t.TempDir()
+	child := filepath.Join(parent, "nested")
+	if err := os.MkdirAll(filepath.Join(child, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	roDir := filepath.Join(child, "locked")
+	if err := os.MkdirAll(roDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := ExecSandboxConfig{
+		Mode:                SandboxWorkspaceWrite,
+		WorkspaceRoot:       parent,
+		Workdir:             parent,
+		WritableRoots:       []string{child},
+		ReadOnlySubpaths:    []string{roDir},
+		ExcludeSlashTmp:     true,
+		ExcludeTmpdirEnvVar: true,
+	}
+	specs := workspaceWritableRootsFromConfig(cfg)
+	if len(specs) < 2 {
+		t.Fatalf("expected 2 writable root specs, got %+v", specs)
+	}
+	normChildGit := normalizeSandboxPath(filepath.Join(child, ".git"))
+	normRo := normalizeSandboxPath(roDir)
+	parentSpec := specs[0]
+	var hasGit, hasRo bool
+	for _, ex := range parentSpec.ExcludedSubpaths {
+		if ex == normChildGit {
+			hasGit = true
+		}
+		if ex == normRo {
+			hasRo = true
+		}
+	}
+	if !hasGit || !hasRo {
+		t.Fatalf("parent writable root %q missing child exclusions (hasGit=%v hasRo=%v): %+v", parentSpec.Root, hasGit, hasRo, parentSpec.ExcludedSubpaths)
+	}
+
+	if runtime.GOOS == "darwin" && HasOSSandbox() {
+		if err := os.WriteFile(filepath.Join(child, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := newExecManager().start(context.Background(), parent, "echo pwn > nested/.git/HEAD", 5000, 1000, ExecStartOptions{
+			Sandbox: &cfg,
+		})
+		if err == nil && res.ExitCode == 0 {
+			t.Fatalf("expected overlapping Seatbelt grant to deny write into nested/.git/HEAD")
+		}
+	}
+}

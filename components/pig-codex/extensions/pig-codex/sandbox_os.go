@@ -701,6 +701,27 @@ func workspaceWritableRootsFromConfig(cfg ExecSandboxConfig) []writableRootSpec 
 			addScratch(tmp)
 		}
 	}
+
+	// Preserve write restrictions across overlapping Seatbelt writable grants
+	// (codex-rs/protocol/src/permissions.rs #67096): a broader writable root
+	// must inherit exclusions and protected metadata from narrower roots inside it,
+	// unless an excluded subpath itself was explicitly requested as a writable root.
+	for i := range specs {
+		root := specs[i].Root
+		existing := make(map[string]bool, len(specs[i].ExcludedSubpaths))
+		for _, sub := range specs[i].ExcludedSubpaths {
+			existing[sub] = true
+		}
+		for _, ex := range allExcluded {
+			if existing[ex] || seen[ex] {
+				continue
+			}
+			if ex == root || strings.HasPrefix(ex, root+string(filepath.Separator)) {
+				specs[i].ExcludedSubpaths = append(specs[i].ExcludedSubpaths, ex)
+				existing[ex] = true
+			}
+		}
+	}
 	return specs
 }
 

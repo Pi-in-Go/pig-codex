@@ -1,0 +1,10 @@
+{
+  "featured": false,
+  "updatedAt": "2026-12-13",
+  "languages": ["go"],
+  "notes": [
+    "An unofficial Go homage to OpenAI Codex CLI (Apache-2.0) on PiG v0.9.5. Not affiliated with or endorsed by OpenAI. Pinned against openai/codex rust-v0.177.4 (commit 50c90d2e9294930c2a5ee77eb106498f1e2a096e); PARITY.md lists every ported, host-native, and remaining gap surface.",
+    "Fuses components/pig-codex, pig-mcp-adapter, and the native D91 Codex TUI frontend (piglets/pig-codex/frontend) into a standalone binary with V4A apply_patch, shell/exec tools, sandbox and approval posture enforcement (/approvals, /sandbox, /plan, /diff, /effort, /statusline), and OS-sandboxed command execution.",
+    "Loads ~/.codex/config.toml and project AGENTS.md instructions strictly read-only with ProjectDocMaxBytes defaulting to 32768, alongside Codex-compatible slash commands and ? shortcuts drawer."
+  ]
+}

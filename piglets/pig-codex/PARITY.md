@@ -5,20 +5,22 @@
 ## Upstream Pin
 
 - **Name:** `openai/codex`
-- **Version:** `main`
+- **Version:** `rust-v0.177.4`
 - **Repo:** https://github.com/openai/codex
-- **Commit:** `b5f14a17b37bfe554022d900ba130227377fc5f1`
+- **Commit:** `50c90d2e9294930c2a5ee77eb106498f1e2a096e`
 
 ## Summary
 
 | Category | Total | Ported | Host | Designed Out | Gap | In-Scope % | Actionable % | Diff | Runtime | Unit |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `command` | 8 | 8 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 0 | 8 |
+| `command` | 19 | 19 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 0 | 19 |
 | `config` | 1 | 1 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 0 |
-| `permission` | 1 | 1 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 0 | 1 |
-| `tool` | 5 | 5 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 2 | 3 |
-| `ui` | 1 | 1 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 0 |
-| **overall** | **16** | **16** | **0** | **0** | **0** | **100.0%** | **100.0%** | **0** | **4** | **12** |
+| `keybind` | 1 | 1 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 0 | 1 |
+| `permission` | 4 | 4 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 0 | 4 |
+| `prompt` | 16 | 16 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 0 | 16 |
+| `tool` | 11 | 10 | 0 | 0 | 1 | 90.9% | 90.9% | 0 | 2 | 8 |
+| `ui` | 2 | 2 | 0 | 0 | 0 | 100.0% | 100.0% | 0 | 1 | 1 |
+| **overall** | **54** | **53** | **0** | **0** | **1** | **98.1%** | **98.1%** | **0** | **4** | **49** |
 
 ## command
 
@@ -32,6 +34,17 @@
 | `command:sandbox` | /sandbox | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/extension.go:Extension` | `components/pig-codex/extensions/pig-codex/extension_test.go:TestExtensionLifecycleToolsAndSlashCommands` |
 | `command:status` | /status | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/extension.go:Extension` | `components/pig-codex/extensions/pig-codex/extension_test.go:TestExtensionLifecycleToolsAndSlashCommands` |
 | `command:statusline` | /statusline | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/extension.go:Extension` | `components/pig-codex/extensions/pig-codex/extension_test.go:TestExtensionLifecycleToolsAndSlashCommands` |
+| `slash-commands:command:archive` | archive | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/commands_parity.go:codexRuntime.cmdArchive` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestUnblockedSlashCommandsAndHostBlockedNotices` |
+| `slash-commands:command:btw` | btw | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/commands_parity.go:codexRuntime.cmdBtw` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestUnblockedSlashCommandsAndHostBlockedNotices` |
+| `slash-commands:command:experimental` | experimental | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/commands_parity.go:codexRuntime.cmdExperimental` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestUnblockedSlashCommandsAndHostBlockedNotices` |
+| `slash-commands:command:fork` | fork | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/commands_parity.go:codexRuntime.cmdFork` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestSlashCommandsUpstreamOrderAndParityCommands` |
+| `slash-commands:command:hooks` | hooks | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/commands_parity.go:codexRuntime.cmdHooks` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestUnblockedSlashCommandsAndHostBlockedNotices` |
+| `slash-commands:command:mention` | mention | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/commands_parity.go:codexRuntime.cmdMention` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestUnblockedSlashCommandsAndHostBlockedNotices` |
+| `slash-commands:command:new` | new | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/commands_parity.go:codexRuntime.cmdNew` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestSlashCommandsUpstreamOrderAndParityCommands` |
+| `slash-commands:command:presets` | presets | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/commands_parity.go:codexRuntime.cmdPresets` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestUnblockedSlashCommandsAndHostBlockedNotices` |
+| `slash-commands:command:recap` | recap | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/commands_parity.go:codexRuntime.cmdRecap` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestUnblockedSlashCommandsAndHostBlockedNotices` |
+| `slash-commands:command:rename` | rename | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/commands_parity.go:codexRuntime.cmdRename` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestSlashCommandsUpstreamOrderAndParityCommands` |
+| `slash-commands:command:worktree` | worktree | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/commands_parity.go:codexRuntime.cmdWorktree` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestUnblockedSlashCommandsAndHostBlockedNotices` |
 
 ## config
 
@@ -39,19 +52,55 @@
 | --- | --- | --- | --- | --- | --- |
 | `config:codex-toml-dropin` | ~/.codex/config.toml drop-in | `PORTED` | `runtime-proven` | `components/pig-codex/extensions/pig-codex/config.go:LoadConfig` | `dropin/codex-config-readonly-dropin`; `components/pig-codex/extensions/pig-codex/extension_test.go:TestConfigDropInReadOnlyAndPrecedence` |
 
+## keybind
+
+| ID | Name | Status | Proof Tier | Code | Proof / Rationale |
+| --- | --- | --- | --- | --- | --- |
+| `tui-keys:key:toggle_shortcuts_question_mark` | toggle_shortcuts_question_mark | `PORTED` | `unit-proven` | `piglets/pig-codex/frontend/render.go:codexSession.renderShortcutsDrawerLocked` | `piglets/pig-codex/frontend/frontend_test.go:TestShortcutsDrawerToggleAndFlatShadedComposer` |
+
 ## permission
 
 | ID | Name | Status | Proof Tier | Code | Proof / Rationale |
 | --- | --- | --- | --- | --- | --- |
+| `execpolicy:rule:amend_allow_prefix_rule` | amend_allow_prefix_rule | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/approvals.go:AppendAllowPrefixRule` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestApprovalsChoicesSessionAndPrefixRulePersistence` |
 | `policy:approval-sandbox` | approval & sandbox policy | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/policy.go:EvaluateShellCommand` | `components/pig-codex/extensions/pig-codex/extension_test.go:TestPolicyEvaluator` |
+| `sandboxing:os:linux_bwrap_landlock` | linux_bwrap_landlock | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/sandbox_os.go:RegisterSyntheticMountTargets` | `components/pig-codex/extensions/pig-codex/sandbox_os_test.go:TestUpstreamSandboxPolicyExtendedCorpus` |
+| `sandboxing:os:macos_seatbelt_profile` | macos_seatbelt_profile | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/sandbox_os.go:BuildSeatbeltArgs` | `components/pig-codex/extensions/pig-codex/sandbox_os_test.go:TestRealOSSandboxContainment` |
+
+## prompt
+
+| ID | Name | Status | Proof Tier | Code | Proof / Rationale |
+| --- | --- | --- | --- | --- | --- |
+| `model-prompts:prompt:agents_md_user_instructions` | agents_md_user_instructions | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/extension.go:codexRuntime.nextAgentsUserInstructionsDiff` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestAgentsMDInjectedAsUserRoleWorldStateDiff` |
+| `model-prompts:prompt:approval_policy_never` | approval_policy_never | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:renderApprovalInstructions` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptTemplatesMatchPinnedUpstreamFixtures` |
+| `model-prompts:prompt:approval_policy_on_request` | approval_policy_on_request | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:renderApprovalInstructions` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptTemplatesMatchPinnedUpstreamFixtures` |
+| `model-prompts:prompt:approval_policy_on_request_permissions` | approval_policy_on_request_permissions | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:renderApprovalInstructions` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptTemplatesMatchPinnedUpstreamFixtures` |
+| `model-prompts:prompt:approval_policy_unless_trusted` | approval_policy_unless_trusted | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:renderApprovalInstructions` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptTemplatesMatchPinnedUpstreamFixtures` |
+| `model-prompts:prompt:approved_command_prefixes` | approved_command_prefixes | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:formatApprovedCommandPrefixes` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptTemplatesMatchPinnedUpstreamFixtures` |
+| `model-prompts:prompt:base_model_instructions` | base_model_instructions | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:ResolveBaseModelInstructions` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptTemplatesMatchPinnedUpstreamFixtures` |
+| `model-prompts:prompt:collaboration_mode_default` | collaboration_mode_default | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:RenderCollaborationModeFragment` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptTemplatesMatchPinnedUpstreamFixtures` |
+| `model-prompts:prompt:collaboration_mode_plan` | collaboration_mode_plan | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:RenderCollaborationModeFragment` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptTemplatesMatchPinnedUpstreamFixtures` |
+| `model-prompts:prompt:compaction_prompts` | compaction_prompts | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/commands_parity.go:codexRuntime.cmdCompact` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptTemplatesMatchPinnedUpstreamFixtures` |
+| `model-prompts:prompt:developer_and_managed_instructions` | developer_and_managed_instructions | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/config.go:applyRequirementsLayer` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestManagedConfigAndRequirementsLayerEnforcement` |
+| `model-prompts:prompt:environment_context` | environment_context | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:RenderEnvironmentContext` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptAssemblyAndPlanModeContradictionFixed` |
+| `model-prompts:prompt:permissions_sandbox_danger_full_access` | permissions_sandbox_danger_full_access | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:RenderPermissionsInstructions` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptTemplatesMatchPinnedUpstreamFixtures` |
+| `model-prompts:prompt:permissions_sandbox_read_only` | permissions_sandbox_read_only | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:RenderPermissionsInstructions` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptTemplatesMatchPinnedUpstreamFixtures` |
+| `model-prompts:prompt:permissions_sandbox_workspace_write` | permissions_sandbox_workspace_write | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:RenderPermissionsInstructions` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptTemplatesMatchPinnedUpstreamFixtures` |
+| `model-prompts:prompt:update_plan_stripper` | update_plan_stripper | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/prompts.go:StripUpdatePlanInstructions` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestPromptAssemblyAndPlanModeContradictionFixed` |
 
 ## tool
 
 | ID | Name | Status | Proof Tier | Code | Proof / Rationale |
 | --- | --- | --- | --- | --- | --- |
+| `model-tools:tool:list_mcp_resource_templates` | list_mcp_resource_templates | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/tools.go:codexRuntime.listMcpResourceTemplatesTool` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestAllTenDeclaredToolsEndToEnd` |
+| `model-tools:tool:list_mcp_resources` | list_mcp_resources | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/tools.go:codexRuntime.listMcpResourcesTool` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestAllTenDeclaredToolsEndToEnd` |
+| `model-tools:tool:read_mcp_resource` | read_mcp_resource | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/tools.go:codexRuntime.readMcpResourceTool` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestAllTenDeclaredToolsEndToEnd` |
+| `model-tools:tool:request_permissions` | request_permissions | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/tools.go:codexRuntime.requestPermissionsTool` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestAllTenDeclaredToolsEndToEnd` |
+| `model-tools:tool:web_search` | web_search | `GAP` | `unproven` | — | Missing PiG host API: sdk.ToolDefinition supports function/grammar tools only; no hosted provider web_search tool spec (ToolSpec::WebSearch) in SDK. |
+| `model-tools:tool:write_stdin` | write_stdin | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/tools.go:codexRuntime.writeStdinTool` | `components/pig-codex/extensions/pig-codex/parity_test.go:TestAllTenDeclaredToolsEndToEnd` |
 | `tool:apply_patch` | apply_patch | `PORTED` | `runtime-proven` | `components/pig-codex/extensions/pig-codex/apply_patch.go:ApplyPatch` | `e2e/codex-apply-patch-and-update-plan`; `components/pig-codex/extensions/pig-codex/extension_test.go:TestApplyPatchFullLifecycleAndSandbox` |
 | `tool:request_user_input` | request_user_input | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/tools.go:registerTools` | `components/pig-codex/extensions/pig-codex/extension_test.go:TestExtensionLifecycleToolsAndSlashCommands` |
-| `tool:shell_command` | shell_command | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/tools.go:RunShellCommand` | `components/pig-codex/extensions/pig-codex/extension_test.go:TestRunShellCommandTimeoutAndSuccess` |
+| `tool:shell_command` | shell_command | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/tools.go:codexRuntime.execCommandTool` | `components/pig-codex/extensions/pig-codex/extension_test.go:TestRunShellCommandTimeoutAndSuccess` |
 | `tool:update_plan` | update_plan | `PORTED` | `runtime-proven` | `components/pig-codex/extensions/pig-codex/tools.go:parsePlanSteps` | `e2e/codex-apply-patch-and-update-plan`; `components/pig-codex/extensions/pig-codex/extension_test.go:TestExtensionLifecycleToolsAndSlashCommands` |
 | `tool:view_image` | view_image | `PORTED` | `unit-proven` | `components/pig-codex/extensions/pig-codex/tools.go:registerTools` | `components/pig-codex/extensions/pig-codex/extension_test.go:TestExtensionLifecycleToolsAndSlashCommands` |
 
@@ -59,5 +108,6 @@
 
 | ID | Name | Status | Proof Tier | Code | Proof / Rationale |
 | --- | --- | --- | --- | --- | --- |
+| `tui-layout:modal:approval_overlay` | approval_overlay | `PORTED` | `unit-proven` | `piglets/pig-codex/frontend/render.go:codexSession.renderApprovalSelectorLocked` | `piglets/pig-codex/frontend/frontend_test.go:TestApprovalOverlayExecPatchAndComposerPopups` |
 | `ui:d91-codex-tui` | D91 Codex TUI frontend | `PORTED` | `runtime-proven` | `piglets/pig-codex/frontend/frontend.go:Frontend` | `pty/codex-d91-startup-resize-and-box-invariants`; `piglets/pig-codex/frontend/frontend_test.go:TestPlanBoxRenderingAndCollapseToggle` |
 

@@ -9,9 +9,9 @@
     {
       "name": "openai/codex",
       "repo": "https://github.com/openai/codex",
-      "commit": "b5f14a17b3",
+      "commit": "50c90d2e9294930c2a5ee77eb106498f1e2a096e",
       "license": "Apache-2.0",
-      "notes": "Pure-Go port of Codex CLI configuration, V4A apply_patch grammar, approval/sandbox policy evaluator, canonical tools, and slash commands."
+      "notes": "Pure-Go port of Codex CLI (rust-v0.177.4) configuration, V4A apply_patch grammar, approval/sandbox policy evaluator, canonical tools, and slash commands."
     }
   ]
 }

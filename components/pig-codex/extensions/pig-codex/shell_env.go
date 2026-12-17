@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // ShellEnvironmentPolicyInherit controls the starting environment set for
@@ -257,7 +257,8 @@ func BuildMCPEnvFromPairs(environ []string, extraEnv map[string]string, allowEnv
 }
 
 // BuildMCPEnvOrdered builds the filtered MCP environment as sorted key/value
-// pairs ready for sdk.McpServerConfig.Env with InheritEnv=false
+// pairs ready for sdk.McpServerConfig.Env (host-side InheritEnv=false awaits
+// PiG#612 + feat/piglet-lock on PiG SDK v0.9.5)
 // (codex-rs/rmcp-client/src/utils.rs:16-59, 163-179).
 func BuildMCPEnvOrdered(environ []string, extraEnv map[string]string, allowEnvVars []string, isWindows bool) *sdk.OrderedStrings {
 	pairs := BuildMCPEnvFromPairs(environ, extraEnv, allowEnvVars, isWindows)
@@ -281,9 +282,10 @@ func BuildMCPEnvOrdered(environ []string, extraEnv map[string]string, allowEnvVa
 // BuildSDKMcpServerConfig converts a Codex MCPServerConfig into a PiG SDK
 // McpServerConfig.
 //   - `enabled = false` skips registration (codex-rs/codex-mcp/src/connection_manager.rs:473,531).
-//   - Stdio servers set InheritEnv=false and supply Codex's filtered environment
+//   - Stdio servers supply Codex's filtered environment via Env
 //     (DEFAULT_ENV_VARS + env_vars + env, minus NON_INHERITABLE_ENV_VARS) per
-//     codex-rs/rmcp-client/src/utils.rs:16-59,163-179.
+//     codex-rs/rmcp-client/src/utils.rs:16-59,163-179; host-side InheritEnv=false
+//     awaits PiG#612 + feat/piglet-lock on PiG SDK v0.9.5.
 //   - `tool_timeout_sec` maps to `McpServerConfig.Timeout` (connection_manager.rs:609-613).
 //   - `enabled_tools` / `disabled_tools` map to `ToolExposure` (codex-mcp/src/tools.rs:84-120:
 //     disabled wins over enabled; when enabled_tools is set, unlisted tools are hidden).
@@ -295,14 +297,14 @@ func BuildSDKMcpServerConfig(srv MCPServerConfig, environ []string, isWindows bo
 	var out sdk.McpServerConfig
 	switch {
 	case strings.TrimSpace(srv.Command) != "":
-		inheritFalse := false
+		// Note: PiG SDK v0.9.5 sdk.McpServerConfig does not expose InheritEnv
+		// (awaits PiG#612 + feat/piglet-lock); pass Codex's filtered environment via Env.
 		out = sdk.McpServerConfig{
-			Type:       "stdio",
-			Command:    srv.Command,
-			Args:       slices.Clone(srv.Args),
-			Cwd:        srv.Cwd,
-			Env:        BuildMCPEnvOrdered(environ, srv.Env, srv.EnvVars, isWindows),
-			InheritEnv: &inheritFalse,
+			Type:    "stdio",
+			Command: srv.Command,
+			Args:    slices.Clone(srv.Args),
+			Cwd:     srv.Cwd,
+			Env:     BuildMCPEnvOrdered(environ, srv.Env, srv.EnvVars, isWindows),
 		}
 	case strings.TrimSpace(srv.URL) != "":
 		out = sdk.McpServerConfig{
