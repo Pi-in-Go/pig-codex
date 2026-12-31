@@ -1846,6 +1846,12 @@ func TestUnblockedSlashCommandsAndHostBlockedNotices(t *testing.T) {
 
 	h, cleanup := startExtensionHarness(t, ws)
 	defer cleanup()
+	h.mu.Lock()
+	h.branchEntries = []sdk.BranchEntry{
+		{Type: "message", Role: "user", Content: "Implement parser"},
+		{Type: "message", Role: "assistant", Content: "Parser implemented and tested."},
+	}
+	h.mu.Unlock()
 	h.sendRequest("ev-start", map[string]any{
 		"method":     "event",
 		"event":      "session_start",
@@ -1874,12 +1880,6 @@ func TestUnblockedSlashCommandsAndHostBlockedNotices(t *testing.T) {
 	}
 
 	// 2. /recap (deterministic branch summary when offline, and LLM summary when complete succeeds).
-	h.mu.Lock()
-	h.branchEntries = []sdk.BranchEntry{
-		{Type: "message", Role: "user", Content: "Implement parser"},
-		{Type: "message", Role: "assistant", Content: "Parser implemented and tested."},
-	}
-	h.mu.Unlock()
 	h.sendRequest("cmd-recap-offline", map[string]any{"method": "command", "tool": "recap", "args": ""})
 	if !strings.Contains(h.lastOutput(), "1 user, 1 assistant") {
 		t.Fatalf("unexpected offline /recap output: %q", h.lastOutput())

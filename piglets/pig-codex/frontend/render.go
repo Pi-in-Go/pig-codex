@@ -2,8 +2,8 @@ package frontend
 
 import (
 	"fmt"
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 	"io"
 	"os"
 	"path/filepath"
@@ -291,7 +291,7 @@ func (s *codexSession) renderFrameLocked(cols, rows int) (lines []string, cursor
 
 	// Right-docked Diff side pane matches upstream codex-rs/tui/src/app/sidebar_document/diff.rs
 	// (width ~33% of cols, min 32, max 46, separated by '│' when cols >= 86).
-	if diffSel, ok := s.activeDiffSelectorLocked(); ok && !s.agentsOpen && cols >= commandCenterMinSplitCols {
+	if diffSel, ok := s.activeDiffSelectorLocked(); ok && !s.agentsOpen && !s.sidebarsHidden && cols >= commandCenterMinSplitCols {
 		rightW := min(46, max(32, cols/3))
 		leftW := cols - rightW - 1
 		leftLines, _, _, _ := s.renderMainPaneLocked(leftW, rows)
@@ -320,7 +320,7 @@ func (s *codexSession) renderFrameLocked(cols, rows int) (lines []string, cursor
 	}
 
 	var canvas []string
-	if s.agentsOpen {
+	if s.agentsOpen && !s.sidebarsHidden {
 		if cols < commandCenterMinSplitCols {
 			// Narrow viewport (<86 cols): fullscreen Command Center.
 			canvas = s.renderCommandCenterLocked(cols, rows)
@@ -402,7 +402,7 @@ func (s *codexSession) renderMainPaneLocked(cols, rows int) (lines []string, cur
 		}
 		// Centered braille PiG symbol watermark in the empty vertical center on the startup screen
 		// (suppressed when the split Command Center pane is open).
-		if s.shouldShowWatermarkLocked() && !s.agentsOpen && s.scrollOffset == 0 {
+		if s.shouldShowWatermarkLocked() && !s.agentsOpen && !s.sidebarsHidden && s.scrollOffset == 0 {
 			headerRows := len(allMain)
 			if stageW, stageH, topRow, leftCol, ok := watermarkStageRect(cols, rows, headerRows, mainBudget); ok {
 				wmLines := s.renderWatermarkLines(stageW, stageH)
@@ -1683,7 +1683,7 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 		case fe.Selector:
 			// When /diff is rendered as the right-docked side pane (wide viewport),
 			// keep the left pane showing the normal composer + statusline.
-			if isCodexDiffSelector(v) && !s.agentsOpen && cols >= commandCenterMinSplitCols-46 {
+			if isCodexDiffSelector(v) && (!s.agentsOpen && !s.sidebarsHidden) && cols >= commandCenterMinSplitCols-46 {
 				continue
 			}
 			cp := v
@@ -1729,7 +1729,7 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 	isApprovalModal := s.warningsOpen || (selector != nil && (isCodexApprovalSelector(*selector) || isCodexBorderlessPicker(*selector) || isCodexModelSelector(*selector) || isCodexThemeSelector(*selector) || isCodexStatusSelector(*selector) || isCodexStatuslineSelector(*selector) || isCodexPluginsSelector(*selector) || isCodexWarningsSelector(*selector) || isCodexConfigSelector(*selector)))
 	composerHasText := editor != nil && editor.Text != ""
 	composerShellMode := editor != nil && strings.HasPrefix(editor.Text, "!")
-	composerPopupOpen := editor != nil && (editor.Autocomplete != nil && len(editor.Autocomplete.Items) > 0 || (strings.HasPrefix(editor.Text, "/") && len(dockBelow) > 0) || (strings.Contains(editor.Text, "@") && len(dockBelow) > 0))
+	composerPopupOpen := editor != nil && ((strings.HasPrefix(editor.Text, "/") && len(dockBelow) > 0) || (strings.Contains(editor.Text, "@") && len(dockBelow) > 0))
 	var footerLines []string
 	if !isApprovalModal {
 		footerLines = s.renderCodexFooterLocked(cols, working, composerHasText, composerShellMode, composerPopupOpen)
@@ -1816,17 +1816,7 @@ func (s *codexSession) renderDockLocked(cols, rows int) (lines []string, cursorR
 
 	// Upstream renders slash (/) and file-mention (@) autocomplete popups immediately above the composer.
 	var suffix []string
-	if editor != nil && editor.Autocomplete != nil && len(editor.Autocomplete.Items) > 0 &&
-		(editor.Autocomplete.IsSlash || editor.Autocomplete.IsMention) {
-		popupLines := s.renderStructuredAutocompleteLocked(editor.Autocomplete, cols, remaining)
-		for _, line := range popupLines {
-			if remaining <= 0 {
-				break
-			}
-			prefix = append(prefix, line)
-			remaining--
-		}
-	} else if editor != nil && strings.HasPrefix(editor.Text, "/") && len(dockBelow) > 0 {
+	if editor != nil && strings.HasPrefix(editor.Text, "/") && len(dockBelow) > 0 {
 		parsed := formatSlashPopupRows(dockBelow, cols)
 		for _, line := range parsed {
 			if remaining <= 0 {
@@ -1991,172 +1981,6 @@ func formatSlashPopupRows(lines []string, cols int) []string {
 	return out
 }
 
-// renderStructuredAutocompleteLocked renders PiG's structured fe.Autocomplete popup
-// (slash commands or @-file search) in upstream Codex's compact format above the composer.
-func (s *codexSession) renderStructuredAutocompleteLocked(ac *fe.Autocomplete, cols, maxRows int) []string {
-	if ac == nil || len(ac.Items) == 0 || maxRows <= 0 {
-		return nil
-	}
-	pal := s.paletteLocked()
-	items := ac.Items
-	selectedIdx := ac.Selected
-	if ac.IsSlash {
-		items, selectedIdx = reorderCodexSlashItems(ac.Items, ac.Selected)
-		if len(items) == 0 {
-			return nil
-		}
-	}
-	limit := ac.MaxVisible
-	if ac.IsSlash {
-		// Upstream Codex displays up to 8 slash command rows
-		// (codex-rs/tui/src/bottom_pane/command_popup.rs:MAX_POPUP_ROWS = 8).
-		limit = 8
-	} else if limit <= 0 || limit > 8 {
-		limit = 8
-	}
-	if limit > maxRows {
-		limit = maxRows
-	}
-	start := ac.FirstVisible
-	if start < 0 {
-		start = 0
-	}
-	if selectedIdx < start {
-		start = selectedIdx
-	}
-	if selectedIdx >= start+limit {
-		start = selectedIdx - limit + 1
-	}
-	if start+limit > len(items) {
-		start = max(0, len(items)-limit)
-	}
-	end := min(len(items), start+limit)
-
-	maxLabelW := 0
-	labels := make([]string, end-start)
-	for i := start; i < end; i++ {
-		it := items[i]
-		lbl := it.Label
-		if lbl == "" {
-			lbl = it.Value
-		}
-		if ac.IsSlash && !strings.HasPrefix(lbl, "/") {
-			lbl = "/" + lbl
-		}
-		labels[i-start] = lbl
-		if w := tui.VisibleWidth(lbl); w > maxLabelW {
-			maxLabelW = w
-		}
-	}
-
-	out := make([]string, 0, end-start)
-	for i := start; i < end; i++ {
-		it := items[i]
-		lbl := labels[i-start]
-		selected := i == selectedIdx
-		lead := "  "
-		if selected {
-			lead = s.style(pal.fgAccent+ansiBold, "› ")
-		}
-		styledLbl := lbl
-		if selected {
-			styledLbl = s.style(pal.fgPrimary+ansiBold, lbl)
-		} else {
-			styledLbl = s.style(pal.fgSubtle, lbl)
-		}
-		desc := codexSlashDescription(lbl, it.Description)
-		if strings.TrimSpace(desc) == "" {
-			out = append(out, clampLineWidth(lead+styledLbl, cols))
-			continue
-		}
-		pad := strings.Repeat(" ", max(2, maxLabelW-tui.VisibleWidth(lbl)+2))
-		out = append(out, clampLineWidth(lead+styledLbl+pad+s.style(ansiDim+pal.fgMuted, desc), cols))
-	}
-	return out
-}
-
-// codexSlashPopupOrder is the exact presentation order from
-// codex-rs/tui/src/slash_command.rs:15-85, restricted to commands pig-codex provides.
-var codexSlashPopupOrder = map[string]int{
-	"model":        1,
-	"permissions":  2,
-	"skills":       3,
-	"review":       4,
-	"rename":       5,
-	"new":          6,
-	"resume":       7,
-	"fork":         8,
-	"init":         9,
-	"compact":      10,
-	"plan":         11,
-	"agents":       12,
-	"copy":         13,
-	"export":       14,
-	"diff":         15,
-	"status":       16,
-	"warnings":     17,
-	"cd":           18,
-	"pwd":          19,
-	"debug-config": 20,
-	"title":        21,
-	"statusline":   22,
-	"theme":        23,
-	"mcp":          24,
-	"plugins":      25,
-	"logout":       26,
-	"quit":         27,
-	"exit":         28,
-	"rollout":      29,
-	"ps":           30,
-	"stop":         31,
-	"clear":        32,
-}
-
-func reorderCodexSlashItems(items []fe.AutocompleteItem, selected int) ([]fe.AutocompleteItem, int) {
-	var selectedKey string
-	if selected >= 0 && selected < len(items) {
-		selectedKey = strings.TrimPrefix(strings.TrimSpace(items[selected].Value), "/")
-		if selectedKey == "" {
-			selectedKey = strings.TrimPrefix(strings.TrimSpace(items[selected].Label), "/")
-		}
-	}
-	type ranked struct {
-		item fe.AutocompleteItem
-		rank int
-	}
-	kept := make([]ranked, 0, len(items))
-	for _, it := range items {
-		key := strings.TrimPrefix(strings.TrimSpace(it.Value), "/")
-		if key == "" {
-			key = strings.TrimPrefix(strings.TrimSpace(it.Label), "/")
-		}
-		if r, ok := codexSlashPopupOrder[key]; ok {
-			kept = append(kept, ranked{item: it, rank: r})
-		}
-	}
-	if len(kept) == 0 {
-		return items, selected
-	}
-	for i := 1; i < len(kept); i++ {
-		for j := i; j > 0 && kept[j].rank < kept[j-1].rank; j-- {
-			kept[j], kept[j-1] = kept[j-1], kept[j]
-		}
-	}
-	out := make([]fe.AutocompleteItem, len(kept))
-	newSel := 0
-	for i, r := range kept {
-		out[i] = r.item
-		key := strings.TrimPrefix(strings.TrimSpace(r.item.Value), "/")
-		if key == "" {
-			key = strings.TrimPrefix(strings.TrimSpace(r.item.Label), "/")
-		}
-		if key == selectedKey {
-			newSel = i
-		}
-	}
-	return out, newSel
-}
-
 // formatMentionPopupRows formats stock dock.below @-file mention lines to upstream's "› path" style.
 func formatMentionPopupRows(lines []string, cols int) []string {
 	var out []string
@@ -2297,7 +2121,7 @@ func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, c
 
 	if ed.Text == "" {
 		_, diffSplit := s.activeDiffSelectorLocked()
-		unfocused := s.agentsOpen || diffSplit
+		unfocused := s.agentsOpen || (diffSplit && !s.sidebarsHidden)
 		ph := ed.Placeholder
 		if ph == "" || strings.Contains(ph, "Ask Codex") {
 			ph = "Ask PiG-Codex to do anything"
@@ -2335,7 +2159,7 @@ func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, c
 			if i == 0 && isShellMode {
 				lineText = strings.TrimPrefix(lineText, "!")
 			}
-			disp := formatPastePlaceholders(lineText, ed.Pastes)
+			disp := lineText
 			if tui.VisibleWidth(disp) > textAvail {
 				disp = tui.TruncateToWidth(disp, textAvail, "…", false)
 			}
@@ -2359,31 +2183,6 @@ func (s *codexSession) renderComposerLocked(ed fe.Editor, working *fe.Working, c
 	band = append(band, body...)
 	band = append(band, padRow)
 	return band, cursorRow, cursorCol, showCursor
-}
-
-var pasteMarkerRe = regexp.MustCompile(`\[paste #(\d+)[^\]]*\]`)
-
-// formatPastePlaceholders normalizes PiG's "[paste #N ...]" markers into
-// upstream Codex's "[Pasted Content N chars]" placeholder using real Paste data.
-func formatPastePlaceholders(line string, pastes map[int]string) string {
-	if len(pastes) == 0 || !strings.Contains(line, "[paste #") {
-		return line
-	}
-	return pasteMarkerRe.ReplaceAllStringFunc(line, func(match string) string {
-		sub := pasteMarkerRe.FindStringSubmatch(match)
-		if len(sub) < 2 {
-			return match
-		}
-		id, err := strconv.Atoi(sub[1])
-		if err != nil {
-			return match
-		}
-		content, ok := pastes[id]
-		if !ok {
-			return match
-		}
-		return fmt.Sprintf("[Pasted Content %d chars]", len([]rune(content)))
-	})
 }
 
 func (s *codexSession) renderShadedEmptyRow(cols int, bg string) string {
@@ -3773,12 +3572,12 @@ func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working, co
 	line1 := s.style(pal.fgMuted, tui.TruncateToWidth(line1Text, cols, "…", false))
 	warns := s.activeWarningsLocked()
 	_, diffSplit := s.activeDiffSelectorLocked()
-	if s.agentsOpen || (diffSplit && cols >= commandCenterMinSplitCols-46) {
+	if s.agentsOpen || (diffSplit && !s.sidebarsHidden && cols >= commandCenterMinSplitCols-46) {
 		// Upstream shows only the statusline row in the unfocused main pane while
 		// Command Center or the right-docked Diff pane owns focus.
 		return []string{line1, ""}
 	}
-	if (composerPopupOpen || (composerHasText && !composerShellMode)) && working == nil && len(warns) == 0 && !s.codexState.PlanMode {
+	if (composerPopupOpen || (composerHasText && !composerShellMode)) && working == nil && len(warns) == 0 && !s.codexState.PlanMode && !s.codexState.Persistent {
 		// Upstream hides the hint line while typing a non-shell draft or browsing a popup while idle.
 		return []string{line1}
 	}
@@ -3828,6 +3627,8 @@ func (s *codexSession) renderCodexFooterLocked(cols int, working *fe.Working, co
 		right = badge + tail + " "
 	} else if s.codexState.PlanMode {
 		right = s.style(pal.fgPlan, "Plan mode (⇧tab to cycle)") + " "
+	} else if s.codexState.Persistent {
+		right = s.style(pal.fgAccent, "∞ Persistent") + " "
 	}
 	var line2 string
 	if right == "" {
@@ -3862,7 +3663,14 @@ func (s *codexSession) renderStatuslineSegmentsLocked() []string {
 
 	segments := make([]string, 0, len(items))
 	for _, raw := range items {
-		switch strings.ToLower(strings.TrimSpace(raw)) {
+		item := strings.ToLower(strings.TrimSpace(raw))
+		if strings.HasPrefix(item, "mcp:") {
+			if name := strings.TrimSpace(strings.TrimPrefix(item, "mcp:")); name != "" {
+				segments = append(segments, "mcp:"+name)
+			}
+			continue
+		}
+		switch item {
 		case "model-with-reasoning":
 			if model != "" {
 				if effort != "" {

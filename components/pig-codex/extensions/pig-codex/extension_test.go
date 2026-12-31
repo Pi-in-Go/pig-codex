@@ -400,38 +400,39 @@ type wireEnvelope struct {
 }
 
 type testHost struct {
-	t                *testing.T
-	conn             net.Conn
-	writeMu          sync.Mutex
-	mu               sync.Mutex
-	handlers         map[string]int
-	commands         []string
-	statuses         map[string]string
-	messages         []string
-	outputs          []string
-	userMessages     []string
-	notifies         []string
-	confirmPrompts   []string
-	selectQueue      []any
-	selectCalls      int
-	lastSelectTitle  string
-	inputQueue       []any
-	confirmResult    bool
-	thinkingLevels   []string
-	resolvedModels   []string
-	resolveModelErr  string
-	shutdownCalled   bool
-	newSessionCalls  int
-	mcpRegistered    map[string]sdk.McpServerConfig
-	mcpRegisterLog   []string
-	mcpUnregisterLog []string
-	editorText       string
-	pastedTexts      []string
-	branchEntries    []sdk.BranchEntry
-	completeText     string
-	completeCalls    int
-	respCh           map[string]chan wireEnvelope
-	done             chan struct{}
+	t                   *testing.T
+	conn                net.Conn
+	writeMu             sync.Mutex
+	mu                  sync.Mutex
+	handlers            map[string]int
+	commands            []string
+	statuses            map[string]string
+	messages            []string
+	outputs             []string
+	userMessages        []string
+	notifies            []string
+	confirmPrompts      []string
+	selectQueue         []any
+	selectCalls         int
+	lastSelectTitle     string
+	inputQueue          []any
+	confirmResult       bool
+	thinkingLevels      []string
+	resolvedModels      []string
+	resolveModelErr     string
+	shutdownCalled      bool
+	newSessionCalls     int
+	mcpRegistered       map[string]sdk.McpServerConfig
+	mcpRegisterLog      []string
+	mcpUnregisterLog    []string
+	editorText          string
+	pastedTexts         []string
+	branchEntries       []sdk.BranchEntry
+	sessionExtraEntries []json.RawMessage
+	completeText        string
+	completeCalls       int
+	respCh              map[string]chan wireEnvelope
+	done                chan struct{}
 }
 
 func startExtensionHarness(t *testing.T, cwd string) (*testHost, func()) {
@@ -492,7 +493,13 @@ func startExtensionHarnessMode(t *testing.T, cwd, mode string, hasUI bool) (*tes
 		"height": 40,
 		"state": map[string]any{
 			"hasUI": hasUI,
-			"model": map[string]any{"id": "gpt-5-codex", "provider": "openai"},
+			"model": map[string]any{
+				"id":                 "gpt-5-codex",
+				"provider":           "openai",
+				"inputCostPer1M":     10.0,
+				"outputCostPer1M":    50.0,
+				"cacheReadCostPer1M": 0.0,
+			},
 		},
 	})
 	h.writeFrame(wireEnvelope{Type: "ready", Ready: readyPayload})
@@ -669,52 +676,65 @@ func (h *testHost) handleHostCallRaw(id, method string, args map[string]any, raw
 		}
 		h.mu.Lock()
 		branch := slices.Clone(h.branchEntries)
+		extras := slices.Clone(h.sessionExtraEntries)
 		h.mu.Unlock()
-		if len(branch) == 0 {
-			result = map[string]any{"entries": []any{}, "entryCount": 0, "hasMore": false, "leafId": ""}
-		} else {
-			entries := make([]json.RawMessage, 0, len(branch))
-			var leafID string
-			for i, b := range branch {
-				id := b.ID
-				if id == "" {
-					id = fmt.Sprintf("e-%d", i+1)
+		entries := make([]json.RawMessage, 0, len(branch)+len(extras))
+		var leafID string
+		for i, b := range branch {
+			id := b.ID
+			if id == "" {
+				id = fmt.Sprintf("e-%d", i+1)
+			}
+			parentID := leafID
+			leafID = id
+			var rawEntry []byte
+			if b.Type == "custom_message" {
+				rawEntry, _ = json.Marshal(map[string]any{
+					"type":     "custom_message",
+					"id":       id,
+					"parentId": parentID,
+					"content":  b.Content,
+				})
+			} else {
+				msg := map[string]any{
+					"role":    b.Role,
+					"content": b.Content,
 				}
-				parentID := leafID
-				leafID = id
-				var rawEntry []byte
-				if b.Type == "custom_message" {
-					rawEntry, _ = json.Marshal(map[string]any{
-						"type":     "custom_message",
-						"id":       id,
-						"parentId": parentID,
-						"content":  b.Content,
-					})
-				} else {
-					rawEntry, _ = json.Marshal(map[string]any{
-						"type":     "message",
-						"id":       id,
-						"parentId": parentID,
-						"message": map[string]any{
-							"role":    b.Role,
-							"content": b.Content,
-						},
-					})
+				if b.Usage != nil {
+					msg["usage"] = b.Usage
 				}
-				entries = append(entries, rawEntry)
+				rawEntry, _ = json.Marshal(map[string]any{
+					"type":     "message",
+					"id":       id,
+					"parentId": parentID,
+					"message":  msg,
+				})
 			}
-			if cursor < 0 {
-				cursor = 0
+			entries = append(entries, rawEntry)
+		}
+		for _, raw := range extras {
+			if len(raw) == 0 {
+				continue
 			}
-			if cursor > len(entries) {
-				cursor = len(entries)
+			entries = append(entries, raw)
+			var rec struct {
+				ID string `json:"id"`
 			}
-			result = map[string]any{
-				"entries":    entries[cursor:],
-				"entryCount": len(entries),
-				"hasMore":    false,
-				"leafId":     leafID,
+			if json.Unmarshal(raw, &rec) == nil && rec.ID != "" {
+				leafID = rec.ID
 			}
+		}
+		if cursor < 0 {
+			cursor = 0
+		}
+		if cursor > len(entries) {
+			cursor = len(entries)
+		}
+		result = map[string]any{
+			"entries":    entries[cursor:],
+			"entryCount": len(entries),
+			"hasMore":    false,
+			"leafId":     leafID,
 		}
 	case "getLeafID":
 		h.mu.Lock()
@@ -781,6 +801,52 @@ func (h *testHost) handleHostCallRaw(id, method string, args map[string]any, raw
 		branch := slices.Clone(h.branchEntries)
 		h.mu.Unlock()
 		result = map[string]any{"branch": branch}
+	case "appendEntry":
+		customType, _ := args["customType"].(string)
+		data, hasData := args["data"]
+		h.mu.Lock()
+		parentID := ""
+		if n := len(h.sessionExtraEntries); n > 0 {
+			var rec struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(h.sessionExtraEntries[n-1], &rec) == nil {
+				parentID = rec.ID
+			}
+		} else if n := len(h.branchEntries); n > 0 {
+			id := h.branchEntries[n-1].ID
+			if id == "" {
+				id = fmt.Sprintf("e-%d", n)
+			}
+			parentID = id
+		}
+		entryID := fmt.Sprintf("x-%d", len(h.sessionExtraEntries)+1)
+		entry := map[string]any{
+			"type":       "custom",
+			"id":         entryID,
+			"parentId":   parentID,
+			"customType": customType,
+		}
+		if hasData {
+			entry["data"] = data
+		}
+		rawEntry, _ := json.Marshal(entry)
+		h.sessionExtraEntries = append(h.sessionExtraEntries, rawEntry)
+		entryCount := len(h.branchEntries) + len(h.sessionExtraEntries)
+		notifyArgs, _ := json.Marshal(map[string]any{
+			"state": map[string]any{
+				"session": map[string]any{
+					"sessionId":       "test-session-1",
+					"leafId":          entryID,
+					"entriesAppended": []json.RawMessage{rawEntry},
+					"entryCount":      entryCount,
+				},
+			},
+		})
+		h.mu.Unlock()
+		notifyRaw, _ := json.Marshal(map[string]any{"method": "state_update", "args": json.RawMessage(notifyArgs)})
+		h.writeFrame(wireEnvelope{Type: "notify", Notify: notifyRaw})
+		result = map[string]any{"ok": true}
 	case "getModelAuth":
 		result = map[string]any{"auth": map[string]any{"type": "api_key"}}
 	case "complete":

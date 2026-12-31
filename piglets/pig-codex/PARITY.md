@@ -5,9 +5,9 @@
 ## Upstream Pin
 
 - **Name:** `openai/codex`
-- **Version:** `rust-v0.177.4`
+- **Version:** `rust-v0.180.0`
 - **Repo:** https://github.com/openai/codex
-- **Commit:** `50c90d2e9294930c2a5ee77eb106498f1e2a096e`
+- **Commit:** `cfbdbdcc4a6308425c91e70d30fca332f1bdd530`
 
 ## Summary
 

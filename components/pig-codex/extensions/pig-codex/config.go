@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -45,6 +46,33 @@ const (
 	EffortMax     ReasoningEffort = "max"
 )
 
+// Verbosity mirrors OpenAI Codex's model_verbosity values (codex 0.180 --verbosity).
+type Verbosity string
+
+const (
+	VerbosityLow    Verbosity = "low"
+	VerbosityMedium Verbosity = "medium"
+	VerbosityHigh   Verbosity = "high"
+)
+
+// ReasoningSummary mirrors OpenAI Codex's model_reasoning_summary values.
+type ReasoningSummary string
+
+const (
+	ReasoningSummaryAuto     ReasoningSummary = "auto"
+	ReasoningSummaryConcise  ReasoningSummary = "concise"
+	ReasoningSummaryDetailed ReasoningSummary = "detailed"
+	ReasoningSummaryNone     ReasoningSummary = "none"
+)
+
+// ApprovalsReviewer mirrors Codex's approvals_reviewer setting.
+type ApprovalsReviewer string
+
+const (
+	ReviewerUser       ApprovalsReviewer = "user"
+	ReviewerAutoReview ApprovalsReviewer = "auto_review"
+)
+
 // MCPServerConfig represents a `[mcp_servers.<name>]` table from Codex config
 // (codex-rs/config/src/mcp_types.rs:232-314).
 type MCPServerConfig struct {
@@ -63,11 +91,13 @@ type MCPServerConfig struct {
 
 // ProfileConfig represents a `[profiles.<name>]` table from Codex config.
 type ProfileConfig struct {
-	Model          string          `json:"model,omitempty"`
-	Effort         ReasoningEffort `json:"model_reasoning_effort,omitempty"`
-	ApprovalPolicy ApprovalPolicy  `json:"approval_policy,omitempty"`
-	SandboxMode    SandboxMode     `json:"sandbox_mode,omitempty"`
-	Statusline     []string        `json:"statusline,omitempty"`
+	Model            string           `json:"model,omitempty"`
+	Effort           ReasoningEffort  `json:"model_reasoning_effort,omitempty"`
+	Verbosity        Verbosity        `json:"model_verbosity,omitempty"`
+	ReasoningSummary ReasoningSummary `json:"model_reasoning_summary,omitempty"`
+	ApprovalPolicy   ApprovalPolicy   `json:"approval_policy,omitempty"`
+	SandboxMode      SandboxMode      `json:"sandbox_mode,omitempty"`
+	Statusline       []string         `json:"statusline,omitempty"`
 }
 
 // SandboxWorkspaceWriteConfig mirrors OpenAI Codex's [sandbox_workspace_write] table
@@ -108,8 +138,15 @@ type ConfigRequirements struct {
 // CodexConfig holds the merged configuration across Codex drop-in and Pig-owned layers.
 type CodexConfig struct {
 	Model                        string                      `json:"model"`
+	ModelProvider                string                      `json:"model_provider,omitempty"`
+	OpenAIBaseURL                string                      `json:"openai_base_url,omitempty"`
 	Effort                       ReasoningEffort             `json:"effort"`
+	Verbosity                    Verbosity                   `json:"model_verbosity,omitempty"`
+	ReasoningSummary             ReasoningSummary            `json:"model_reasoning_summary,omitempty"`
 	ApprovalPolicy               ApprovalPolicy              `json:"approval_policy"`
+	ApprovalsReviewer            ApprovalsReviewer           `json:"approvals_reviewer,omitempty"`
+	ApprovalsReviewerExplicit    bool                        `json:"-"`
+	MonthlySpendLimitUSD         float64                     `json:"monthly_spend_limit_usd,omitempty"`
 	SandboxMode                  SandboxMode                 `json:"sandbox_mode"`
 	SandboxWorkspaceWrite        SandboxWorkspaceWriteConfig `json:"sandbox_workspace_write,omitempty"`
 	ShellEnvironmentPolicy       ShellEnvironmentPolicy      `json:"shell_environment_policy,omitempty"`
@@ -147,17 +184,20 @@ type CodexConfig struct {
 
 // PigConfigFile is the Pig-owned persistent override file (never ~/.codex/config.toml).
 type PigConfigFile struct {
-	Model            string            `json:"model,omitempty"`
-	Effort           ReasoningEffort   `json:"effort,omitempty"`
-	ApprovalPolicy   ApprovalPolicy    `json:"approval_policy,omitempty"`
-	SandboxMode      SandboxMode       `json:"sandbox_mode,omitempty"`
-	Profile          string            `json:"profile,omitempty"`
-	TitleItems       []string          `json:"title_items,omitempty"`
-	Statusline       []string          `json:"statusline,omitempty"`
-	ProjectsTrust    map[string]string `json:"projects_trust,omitempty"`
-	Features         map[string]bool   `json:"features,omitempty"`
-	Presets          map[string]string `json:"presets,omitempty"`
-	ArchivedSessions []string          `json:"archived_sessions,omitempty"`
+	Model             string            `json:"model,omitempty"`
+	Effort            ReasoningEffort   `json:"effort,omitempty"`
+	Verbosity         Verbosity         `json:"verbosity,omitempty"`
+	ReasoningSummary  ReasoningSummary  `json:"reasoning_summary,omitempty"`
+	ApprovalPolicy    ApprovalPolicy    `json:"approval_policy,omitempty"`
+	ApprovalsReviewer ApprovalsReviewer `json:"approvals_reviewer,omitempty"`
+	SandboxMode       SandboxMode       `json:"sandbox_mode,omitempty"`
+	Profile           string            `json:"profile,omitempty"`
+	TitleItems        []string          `json:"title_items,omitempty"`
+	Statusline        []string          `json:"statusline,omitempty"`
+	ProjectsTrust     map[string]string `json:"projects_trust,omitempty"`
+	Features          map[string]bool   `json:"features,omitempty"`
+	Presets           map[string]string `json:"presets,omitempty"`
+	ArchivedSessions  []string          `json:"archived_sessions,omitempty"`
 }
 
 // DefaultStatusline returns the default Codex TUI statusline item list
@@ -830,6 +870,41 @@ func applyTOMLLayerWithScope(cfg *CodexConfig, name, path string, isProjectLayer
 			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: invalid model_reasoning_effort %q", path, v))
 		}
 	}
+	if v, ok := doc.stringVal("model_verbosity"); ok {
+		if verb, valid := ParseVerbosity(v); valid {
+			cfg.Verbosity = verb
+			layer.Overrides["model_verbosity"] = string(verb)
+		} else {
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: invalid model_verbosity %q", path, v))
+		}
+	}
+	if v, ok := doc.stringVal("model_reasoning_summary"); ok {
+		if rs, valid := ParseReasoningSummary(v); valid {
+			cfg.ReasoningSummary = rs
+			layer.Overrides["model_reasoning_summary"] = string(rs)
+		} else {
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: invalid model_reasoning_summary %q", path, v))
+		}
+		// Codex 0.180 deprecates configuring model_reasoning_summary through config.
+		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: model_reasoning_summary in config is deprecated; prefer --reasoning-summary for exec/review", path))
+	}
+	if v, ok := doc.stringVal("approvals_reviewer"); ok {
+		if reviewer, valid := ParseApprovalsReviewer(v); valid {
+			cfg.ApprovalsReviewer = reviewer
+			cfg.ApprovalsReviewerExplicit = true
+			layer.Overrides["approvals_reviewer"] = string(reviewer)
+		} else {
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: invalid approvals_reviewer %q", path, v))
+		}
+	}
+	if raw, ok := doc.lookup("monthly_spend_limit_usd"); ok {
+		if v, ok := tomlFloat64(raw); ok && v >= 0 {
+			cfg.MonthlySpendLimitUSD = v
+			layer.Overrides["monthly_spend_limit_usd"] = v
+		} else if v < 0 {
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("%s: invalid monthly_spend_limit_usd %v (must be >= 0)", path, v))
+		}
+	}
 	if v, ok := doc.stringVal("approval_policy"); ok {
 		if pol, valid := ParseApprovalPolicy(v); valid {
 			cfg.ApprovalPolicy = pol
@@ -939,6 +1014,14 @@ func applyTOMLLayerWithScope(cfg *CodexConfig, name, path string, isProjectLayer
 			cfg.Profile = v
 			layer.Overrides["profile"] = v
 		}
+		if v, ok := doc.stringVal("model_provider"); ok && strings.TrimSpace(v) != "" {
+			cfg.ModelProvider = strings.TrimSpace(v)
+			layer.Overrides["model_provider"] = cfg.ModelProvider
+		}
+		if v, ok := doc.stringVal("openai_base_url"); ok && strings.TrimSpace(v) != "" {
+			cfg.OpenAIBaseURL = strings.TrimSpace(v)
+			layer.Overrides["openai_base_url"] = cfg.OpenAIBaseURL
+		}
 	}
 	if items, ok := doc.stringSliceVal("tui", "status_line"); ok && len(items) > 0 {
 		cfg.Statusline = items
@@ -1015,6 +1098,16 @@ func applyTOMLLayerWithScope(cfg *CodexConfig, name, path string, isProjectLayer
 			if v, ok := fields["model_reasoning_effort"].(string); ok {
 				if eff, valid := ParseReasoningEffort(v); valid {
 					p.Effort = eff
+				}
+			}
+			if v, ok := fields["model_verbosity"].(string); ok {
+				if verb, valid := ParseVerbosity(v); valid {
+					p.Verbosity = verb
+				}
+			}
+			if v, ok := fields["model_reasoning_summary"].(string); ok {
+				if rs, valid := ParseReasoningSummary(v); valid {
+					p.ReasoningSummary = rs
 				}
 			}
 			if v, ok := fields["approval_policy"].(string); ok {
@@ -1098,6 +1191,12 @@ func applyProfile(cfg *CodexConfig, p ProfileConfig) {
 		cfg.Effort = p.Effort
 		cfg.EffortExplicit = true
 	}
+	if p.Verbosity != "" {
+		cfg.Verbosity = p.Verbosity
+	}
+	if p.ReasoningSummary != "" {
+		cfg.ReasoningSummary = p.ReasoningSummary
+	}
 	if p.ApprovalPolicy != "" {
 		cfg.ApprovalPolicy = p.ApprovalPolicy
 	}
@@ -1120,9 +1219,25 @@ func applyPigExplicitFields(cfg *CodexConfig, pf PigConfigFile) {
 			cfg.EffortExplicit = true
 		}
 	}
+	if pf.Verbosity != "" {
+		if verb, valid := ParseVerbosity(string(pf.Verbosity)); valid {
+			cfg.Verbosity = verb
+		}
+	}
+	if pf.ReasoningSummary != "" {
+		if rs, valid := ParseReasoningSummary(string(pf.ReasoningSummary)); valid {
+			cfg.ReasoningSummary = rs
+		}
+	}
 	if pf.ApprovalPolicy != "" {
 		if pol, valid := ParseApprovalPolicy(string(pf.ApprovalPolicy)); valid {
 			cfg.ApprovalPolicy = pol
+		}
+	}
+	if pf.ApprovalsReviewer != "" {
+		if reviewer, valid := ParseApprovalsReviewer(string(pf.ApprovalsReviewer)); valid {
+			cfg.ApprovalsReviewer = reviewer
+			cfg.ApprovalsReviewerExplicit = true
 		}
 	}
 	if pf.SandboxMode != "" {
@@ -1171,10 +1286,29 @@ func applyPigJSONLayer(cfg *CodexConfig, name, path string) PigConfigFile {
 			layer.Overrides["effort"] = string(eff)
 		}
 	}
+	if pf.Verbosity != "" {
+		if verb, valid := ParseVerbosity(string(pf.Verbosity)); valid {
+			cfg.Verbosity = verb
+			layer.Overrides["model_verbosity"] = string(verb)
+		}
+	}
+	if pf.ReasoningSummary != "" {
+		if rs, valid := ParseReasoningSummary(string(pf.ReasoningSummary)); valid {
+			cfg.ReasoningSummary = rs
+			layer.Overrides["model_reasoning_summary"] = string(rs)
+		}
+	}
 	if pf.ApprovalPolicy != "" {
 		if pol, valid := ParseApprovalPolicy(string(pf.ApprovalPolicy)); valid {
 			cfg.ApprovalPolicy = pol
 			layer.Overrides["approval_policy"] = string(pol)
+		}
+	}
+	if pf.ApprovalsReviewer != "" {
+		if reviewer, valid := ParseApprovalsReviewer(string(pf.ApprovalsReviewer)); valid {
+			cfg.ApprovalsReviewer = reviewer
+			cfg.ApprovalsReviewerExplicit = true
+			layer.Overrides["approvals_reviewer"] = string(reviewer)
 		}
 	}
 	if pf.SandboxMode != "" {
@@ -1459,6 +1593,96 @@ func ParseSandboxMode(s string) (SandboxMode, bool) {
 	default:
 		return "", false
 	}
+}
+
+// ParseVerbosity normalizes and validates a model_verbosity value.
+func ParseVerbosity(s string) (Verbosity, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "low":
+		return VerbosityLow, true
+	case "medium":
+		return VerbosityMedium, true
+	case "high":
+		return VerbosityHigh, true
+	default:
+		return "", false
+	}
+}
+
+// ParseReasoningSummary normalizes and validates a model_reasoning_summary value.
+func ParseReasoningSummary(s string) (ReasoningSummary, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "auto":
+		return ReasoningSummaryAuto, true
+	case "concise":
+		return ReasoningSummaryConcise, true
+	case "detailed":
+		return ReasoningSummaryDetailed, true
+	case "none":
+		return ReasoningSummaryNone, true
+	default:
+		return "", false
+	}
+}
+
+// ParseApprovalsReviewer normalizes and validates an approvals_reviewer value.
+func ParseApprovalsReviewer(s string) (ApprovalsReviewer, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "user", "manual":
+		return ReviewerUser, true
+	case "auto_review", "auto-review", "auto":
+		return ReviewerAutoReview, true
+	default:
+		return "", false
+	}
+}
+
+// GuardianApprovalEnabled reports whether Guardian automatic approval review is
+// enabled (features.guardian_approval; enabled by default, codex 0.180).
+func (c CodexConfig) GuardianApprovalEnabled() bool {
+	if v, ok := c.Features["guardian_approval"]; ok {
+		return v
+	}
+	return true
+}
+
+// EffectiveApprovalsReviewer resolves approvals_reviewer, defaulting to
+// auto_review for eligible workspace-write OpenAI sessions (codex #68884).
+func (c CodexConfig) EffectiveApprovalsReviewer() ApprovalsReviewer {
+	if c.ApprovalsReviewerExplicit || c.ApprovalsReviewer != "" {
+		if c.ApprovalsReviewer == ReviewerAutoReview {
+			return ReviewerAutoReview
+		}
+		if c.ApprovalsReviewer == ReviewerUser {
+			return ReviewerUser
+		}
+	}
+	provider := strings.ToLower(strings.TrimSpace(c.ModelProvider))
+	if provider != "" && provider != "openai" {
+		return ReviewerUser
+	}
+	baseURL := strings.TrimSpace(c.OpenAIBaseURL)
+	if baseURL != "" && !isOpenAIDefaultBaseURL(baseURL) {
+		return ReviewerUser
+	}
+	if !c.GuardianApprovalEnabled() {
+		return ReviewerUser
+	}
+	if c.ApprovalPolicy == ApprovalNever || c.ApprovalPolicy == ApprovalUntrusted {
+		return ReviewerUser
+	}
+	if c.SandboxMode != SandboxWorkspaceWrite {
+		return ReviewerUser
+	}
+	return ReviewerAutoReview
+}
+
+func isOpenAIDefaultBaseURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, "api.openai.com")
 }
 
 // ParseReasoningEffort normalizes and validates a reasoning effort level.

@@ -150,6 +150,11 @@ func (s *codexRuntime) cmdExport(ctx sdk.Context, args string) error {
 	if err != nil {
 		return sendCommandOutput(ctx, fmt.Sprintf("Unable to read conversation history: %v", err))
 	}
+	// Codex 0.180 #68976: refuse to export a partially loaded history rather
+	// than silently omitting messages or overwriting an existing export.
+	if entries, err := ctx.GetEntries(); err == nil && !HistoryEntriesComplete(entries) {
+		return sendCommandOutput(ctx, "Conversation history is only partially loaded; retry /export before saving.")
+	}
 	var b strings.Builder
 	b.WriteString("# Codex Conversation Export\n\n")
 	count := 0

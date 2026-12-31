@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 )
 
 func openTestSession(t *testing.T, cols, rows int, extraEnv map[string]string) (*codexSession, *bytes.Buffer) {
@@ -80,6 +80,71 @@ func itoa(v int) string {
 		digits[i] = '-'
 	}
 	return string(digits[i:])
+}
+
+func TestSidebarHideToggleMCPStatuslineAndPersistentFooter(t *testing.T) {
+	cs, _ := openTestSession(t, 120, 30, map[string]string{"HOME": "/home/tester"})
+	state := CodexState{
+		Model:      "gpt-5.3-codex",
+		Cwd:        "/home/tester/work",
+		Persistent: true,
+		Statusline: []string{"model", "mcp:docs"},
+		Goal:       "Ship the release",
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cs.Apply(fe.Frame{Ops: []fe.Op{
+		{Kind: fe.Insert, Region: fe.RegionDock, ID: "editor", Index: 0, Node: fe.Editor{Text: "keep my draft", Cursor: 13, Sendable: true}},
+		{Kind: fe.Insert, Region: fe.RegionDock, ID: "footer", Index: 1, Node: fe.Footer{
+			ExtensionStatuses: []string{codexStatePrefix + string(raw)},
+		}},
+	}})
+
+	// Ctrl+X a opens the Command Center sidebar.
+	if !cs.HandleInput("\x18") || !cs.HandleInput("a") {
+		t.Fatalf("expected Ctrl+X a chord to be consumed")
+	}
+	cs.mu.Lock()
+	lines, _, _, _ := cs.renderFrameLocked(120, 30)
+	cs.mu.Unlock()
+	if plain := tui.StripTerminalSequences(strings.Join(lines, "\n")); !strings.Contains(plain, "Command Center") {
+		t.Fatalf("expected Command Center split before hide toggle:\n%s", plain)
+	}
+
+	// Ctrl+X o hides sidebars without disturbing the draft.
+	if !cs.HandleInput("\x18") || !cs.HandleInput("o") {
+		t.Fatalf("expected Ctrl+X o chord to be consumed")
+	}
+	cs.mu.Lock()
+	hidden := cs.sidebarsHidden
+	agentsOpen := cs.agentsOpen
+	lines, _, _, _ = cs.renderFrameLocked(120, 30)
+	cs.mu.Unlock()
+	if !hidden || agentsOpen {
+		t.Fatalf("expected sidebars hidden and focus returned, hidden=%v agentsOpen=%v", hidden, agentsOpen)
+	}
+	plain := tui.StripTerminalSequences(strings.Join(lines, "\n"))
+	if strings.Contains(plain, "Command Center") {
+		t.Fatalf("expected Command Center hidden after Ctrl+X o:\n%s", plain)
+	}
+	for _, want := range []string{"mcp:docs", "∞ Persistent", "keep my draft"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("expected %q after hiding sidebars:\n%s", want, plain)
+		}
+	}
+
+	// Toggling back restores the sidebar state.
+	if !cs.HandleInput("\x18") || !cs.HandleInput("o") {
+		t.Fatalf("expected second Ctrl+X o chord to be consumed")
+	}
+	cs.mu.Lock()
+	if cs.sidebarsHidden {
+		cs.mu.Unlock()
+		t.Fatalf("expected second Ctrl+X o to restore sidebars")
+	}
+	cs.mu.Unlock()
 }
 
 func TestOpenStockTUIFallback(t *testing.T) {
@@ -1513,7 +1578,7 @@ func TestApprovalOverlayExecPatchAndComposerPopups(t *testing.T) {
 		}
 	}
 
-	// 3. Structured @-mention popup, ! shell prompt, and Paste placeholder rendering.
+	// 3. dock.below @-mention popup fallback and intact paste marker rendering.
 	cs3, _ := openTestSession(t, 100, 24, map[string]string{"HOME": "/home/tester"})
 	_ = cs3.Apply(fe.Frame{
 		Ops: []fe.Op{
@@ -1526,17 +1591,15 @@ func TestApprovalOverlayExecPatchAndComposerPopups(t *testing.T) {
 					Text:     "@README [paste #1 +12 lines]",
 					Cursor:   7,
 					Sendable: true,
-					Pastes:   map[int]string{1: "hello pasted text"},
-					Autocomplete: &fe.Autocomplete{
-						Kind:      fe.AutocompleteMention,
-						IsMention: true,
-						Selected:  0,
-						Total:     2,
-						Items: []fe.AutocompleteItem{
-							{Value: "README.md", Label: "README.md"},
-							{Value: "NOTICE", Label: "NOTICE"},
-						},
-					},
+				},
+			},
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionDock,
+				ID:     "dock.below",
+				Index:  1,
+				Node: fe.Lines{
+					Lines: []string{"→ README.md", "  NOTICE"},
 				},
 			},
 		},
@@ -1545,7 +1608,7 @@ func TestApprovalOverlayExecPatchAndComposerPopups(t *testing.T) {
 	cLines, _, _, _ := cs3.renderFrameLocked(100, 24)
 	cs3.mu.Unlock()
 	cPlain := tui.StripTerminalSequences(strings.Join(cLines, "\n"))
-	for _, want := range []string{"› README.md", "  NOTICE", "[Pasted Content 17 chars]"} {
+	for _, want := range []string{"› README.md", "  NOTICE", "[paste #1 +12 lines]"} {
 		if !strings.Contains(cPlain, want) {
 			t.Errorf("composer popup/paste missing %q in:\n%s", want, cPlain)
 		}

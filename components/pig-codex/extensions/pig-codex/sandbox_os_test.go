@@ -1519,14 +1519,15 @@ func TestRealEscalationMatrix(t *testing.T) {
 	t.Setenv("CODEX_HOME", filepath.Join(baseDir, "codex-home"))
 
 	type escCase struct {
-		name           string
-		policy         ApprovalPolicy
-		escalated      bool
-		selectReply    any
-		wantPrompted   bool
-		wantPromptSub  string
-		wantFileExists bool
-		repeatForCache bool // run identical command a second time to verify session cache
+		name              string
+		policy            ApprovalPolicy
+		escalated         bool
+		selectReply       any
+		wantPrompted      bool
+		wantPromptSub     string
+		wantFileExists    bool
+		repeatForCache    bool // run identical command a second time to verify session cache
+		repeatFreshPrompt bool // run identical command again and require a fresh retry prompt
 	}
 	cases := []escCase{
 		{
@@ -1588,14 +1589,14 @@ func TestRealEscalationMatrix(t *testing.T) {
 			wantFileExists: true,
 		},
 		{
-			name:           "on_failure_retry_approve_session_caches",
-			policy:         ApprovalOnFailure,
-			escalated:      false,
-			selectReply:    "2. Yes, and don't ask again for this command in this session (a)",
-			wantPrompted:   true,
-			wantPromptSub:  "command failed; retry without sandbox?",
-			wantFileExists: true,
-			repeatForCache: true,
+			name:              "on_failure_retry_requires_fresh_approval",
+			policy:            ApprovalOnFailure,
+			escalated:         false,
+			selectReply:       "2. Yes, and don't ask again for this command in this session (a)",
+			wantPrompted:      true,
+			wantPromptSub:     "command failed; retry without sandbox?",
+			wantFileExists:    true,
+			repeatFreshPrompt: true,
 		},
 		{
 			name:           "on_failure_retry_cancel",
@@ -1680,6 +1681,23 @@ func TestRealEscalationMatrix(t *testing.T) {
 				}
 				if _, err := os.Stat(target); err != nil {
 					t.Fatalf("expected second run to write %s: %v", target, err)
+				}
+			}
+			if tc.repeatFreshPrompt {
+				_ = os.Remove(target)
+				h.mu.Lock()
+				h.selectCalls = 0
+				h.selectQueue = []any{"1. Yes, proceed (y)"}
+				h.mu.Unlock()
+				h.sendRequest("run-2", map[string]any{"method": "tool_call", "tool": "exec_command", "tool_call_id": "esc-2", "args": input})
+				h.mu.Lock()
+				calls2 := h.selectCalls
+				h.mu.Unlock()
+				if calls2 != 1 {
+					t.Fatalf("expected sandbox retry to require a fresh approval prompt, got %d prompts", calls2)
+				}
+				if _, err := os.Stat(target); err != nil {
+					t.Fatalf("expected fresh-approved retry to write %s: %v", target, err)
 				}
 			}
 		})

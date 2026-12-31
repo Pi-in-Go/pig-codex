@@ -595,10 +595,55 @@ func normalizeSandboxPath(p string) string {
 	if err != nil {
 		return filepath.Clean(p)
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+	return resolveSymlinksBestEffort(abs)
+}
+
+// resolveSymlinksBestEffort resolves the longest existing prefix of abs through
+// symlinks and appends any non-existent tail unchanged, so a denied subpath
+// created after policy construction still resolves beneath its physical root
+// (codex 0.179 #68036).
+func resolveSymlinksBestEffort(abs string) string {
+	clean := filepath.Clean(abs)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
 		return resolved
 	}
-	return abs
+	cur := clean
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur || parent == "" {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved
+		}
+	}
+}
+
+// sandboxPathAliases returns the literal absolute path and its best-effort
+// symlink-resolved path, deduplicated, so Seatbelt/bwrap enforce exclusions at
+// both configured and physical names.
+func sandboxPathAliases(p string) []string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return nil
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = filepath.Clean(p)
+	} else {
+		abs = filepath.Clean(abs)
+	}
+	resolved := resolveSymlinksBestEffort(abs)
+	if resolved == abs {
+		return []string{abs}
+	}
+	return []string{abs, resolved}
 }
 
 func workspaceWritableRoots(workspaceRoot, workdir string) []writableRootSpec {
@@ -618,37 +663,65 @@ func workspaceWritableRootsFromConfig(cfg ExecSandboxConfig) []writableRootSpec 
 	var allExcluded []string
 
 	var extraRO []string
+	seenExtraRO := map[string]bool{}
 	for _, raw := range cfg.ReadOnlySubpaths {
-		if norm := normalizeSandboxPath(raw); norm != "" {
-			extraRO = append(extraRO, norm)
-			allExcluded = append(allExcluded, norm)
+		for _, alias := range sandboxPathAliases(raw) {
+			if alias != "" && !seenExtraRO[alias] {
+				seenExtraRO[alias] = true
+				extraRO = append(extraRO, alias)
+				allExcluded = append(allExcluded, alias)
+			}
 		}
 	}
 
+	addExcluded := func(spec *writableRootSpec, ex string) {
+		for _, existing := range spec.ExcludedSubpaths {
+			if existing == ex {
+				return
+			}
+		}
+		spec.ExcludedSubpaths = append(spec.ExcludedSubpaths, ex)
+	}
+
 	addRoot := func(raw string, protectMetadata bool) {
+		rootAliases := sandboxPathAliases(raw)
 		norm := normalizeSandboxPath(raw)
 		if norm == "" || seen[norm] {
 			return
 		}
 		seen[norm] = true
 		spec := writableRootSpec{Root: norm}
+		metadataRoots := append([]string{norm}, rootAliases...)
 		if protectMetadata {
 			spec.ProtectedMetadata = append([]string(nil), protectedMetadataNames...)
-			for _, name := range protectedMetadataNames {
-				sub := filepath.Join(norm, name)
-				spec.ExcludedSubpaths = append(spec.ExcludedSubpaths, sub)
-				allExcluded = append(allExcluded, sub)
-			}
-			// Also resolve .git file pointer (gitdir: ...) for worktrees/submodules
-			// (protocol/src/permissions.rs:2363-2368).
-			if gitdir := resolveGitdirFromDotGitFile(filepath.Join(norm, ".git")); gitdir != "" {
-				spec.ExcludedSubpaths = append(spec.ExcludedSubpaths, gitdir)
-				allExcluded = append(allExcluded, gitdir)
+			seenMetaRoot := map[string]bool{}
+			for _, metaRoot := range metadataRoots {
+				if metaRoot == "" || seenMetaRoot[metaRoot] {
+					continue
+				}
+				seenMetaRoot[metaRoot] = true
+				for _, name := range protectedMetadataNames {
+					sub := filepath.Join(metaRoot, name)
+					addExcluded(&spec, sub)
+					allExcluded = append(allExcluded, sub)
+				}
+				// Also resolve .git file pointer (gitdir: ...) for worktrees/submodules
+				// (protocol/src/permissions.rs:2363-2368).
+				if gitdir := resolveGitdirFromDotGitFile(filepath.Join(metaRoot, ".git")); gitdir != "" {
+					addExcluded(&spec, gitdir)
+					allExcluded = append(allExcluded, gitdir)
+				}
 			}
 		}
 		for _, ro := range extraRO {
-			if ro == norm || strings.HasPrefix(ro, norm+string(filepath.Separator)) {
-				spec.ExcludedSubpaths = append(spec.ExcludedSubpaths, ro)
+			for _, rootPath := range metadataRoots {
+				if rootPath == "" {
+					continue
+				}
+				if ro == rootPath || strings.HasPrefix(ro, rootPath+string(filepath.Separator)) {
+					addExcluded(&spec, ro)
+					break
+				}
 			}
 		}
 		specs = append(specs, spec)

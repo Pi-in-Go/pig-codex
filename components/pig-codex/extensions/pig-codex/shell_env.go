@@ -258,7 +258,7 @@ func BuildMCPEnvFromPairs(environ []string, extraEnv map[string]string, allowEnv
 
 // BuildMCPEnvOrdered builds the filtered MCP environment as sorted key/value
 // pairs ready for sdk.McpServerConfig.Env (host-side InheritEnv=false awaits
-// PiG#612 + feat/piglet-lock on PiG SDK v0.9.5)
+// PiG#612 + feat/piglet-lock on PiG SDK v0.9.6)
 // (codex-rs/rmcp-client/src/utils.rs:16-59, 163-179).
 func BuildMCPEnvOrdered(environ []string, extraEnv map[string]string, allowEnvVars []string, isWindows bool) *sdk.OrderedStrings {
 	pairs := BuildMCPEnvFromPairs(environ, extraEnv, allowEnvVars, isWindows)
@@ -285,7 +285,7 @@ func BuildMCPEnvOrdered(environ []string, extraEnv map[string]string, allowEnvVa
 //   - Stdio servers supply Codex's filtered environment via Env
 //     (DEFAULT_ENV_VARS + env_vars + env, minus NON_INHERITABLE_ENV_VARS) per
 //     codex-rs/rmcp-client/src/utils.rs:16-59,163-179; host-side InheritEnv=false
-//     awaits PiG#612 + feat/piglet-lock on PiG SDK v0.9.5.
+//     awaits PiG#612 + feat/piglet-lock on PiG SDK v0.9.6.
 //   - `tool_timeout_sec` maps to `McpServerConfig.Timeout` (connection_manager.rs:609-613).
 //   - `enabled_tools` / `disabled_tools` map to `ToolExposure` (codex-mcp/src/tools.rs:84-120:
 //     disabled wins over enabled; when enabled_tools is set, unlisted tools are hidden).
@@ -297,7 +297,7 @@ func BuildSDKMcpServerConfig(srv MCPServerConfig, environ []string, isWindows bo
 	var out sdk.McpServerConfig
 	switch {
 	case strings.TrimSpace(srv.Command) != "":
-		// Note: PiG SDK v0.9.5 sdk.McpServerConfig does not expose InheritEnv
+		// Note: PiG SDK v0.9.6 sdk.McpServerConfig does not expose InheritEnv
 		// (awaits PiG#612 + feat/piglet-lock); pass Codex's filtered environment via Env.
 		out = sdk.McpServerConfig{
 			Type:    "stdio",

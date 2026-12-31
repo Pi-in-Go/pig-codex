@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
 	ternfe "github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 )
 
 const (
@@ -53,27 +53,37 @@ type SessionSummary struct {
 // CodexState is the JSON snapshot published by the pig-codex extension
 // through Footer.ExtensionStatuses with the "codex-state:" prefix.
 type CodexState struct {
-	Model            string           `json:"model"`
-	Effort           string           `json:"effort"`
-	ApprovalPolicy   string           `json:"approvalPolicy"`
-	SandboxMode      string           `json:"sandboxMode"`
-	SandboxLabel     string           `json:"sandboxLabel,omitempty"`
-	OSSandbox        string           `json:"osSandbox,omitempty"`
-	PlanMode         bool             `json:"planMode"`
-	Plan             []PlanStep       `json:"plan"`
-	Profile          string           `json:"profile"`
-	Cwd              string           `json:"cwd"`
-	GitBranch        string           `json:"gitBranch"`
-	GitDirty         bool             `json:"gitDirty"`
-	Statusline       []string         `json:"statusline"`
-	Version          string           `json:"version"`
-	CodexHome        string           `json:"codexHome"`
-	Permissions      string           `json:"permissions"`
-	Warnings         []string         `json:"warnings,omitempty"`
-	ActiveProcs      []ProcSummary    `json:"activeProcs,omitempty"`
-	Sessions         []SessionSummary `json:"sessions,omitempty"`
-	SteeringMessages []string         `json:"steeringMessages,omitempty"`
-	FollowUpMessages []string         `json:"followUpMessages,omitempty"`
+	Model                string           `json:"model"`
+	Effort               string           `json:"effort"`
+	ApprovalPolicy       string           `json:"approvalPolicy"`
+	SandboxMode          string           `json:"sandboxMode"`
+	SandboxLabel         string           `json:"sandboxLabel,omitempty"`
+	OSSandbox            string           `json:"osSandbox,omitempty"`
+	PlanMode             bool             `json:"planMode"`
+	Plan                 []PlanStep       `json:"plan"`
+	Profile              string           `json:"profile"`
+	Cwd                  string           `json:"cwd"`
+	GitBranch            string           `json:"gitBranch"`
+	GitDirty             bool             `json:"gitDirty"`
+	Statusline           []string         `json:"statusline"`
+	Version              string           `json:"version"`
+	CodexHome            string           `json:"codexHome"`
+	Permissions          string           `json:"permissions"`
+	Goal                 string           `json:"goal,omitempty"`
+	GoalAwaiting         bool             `json:"goalAwaiting,omitempty"`
+	Persistent           bool             `json:"persistent,omitempty"`
+	Verbosity            string           `json:"verbosity,omitempty"`
+	ReasoningSummary     string           `json:"reasoningSummary,omitempty"`
+	ApprovalsReviewer    string           `json:"approvalsReviewer,omitempty"`
+	MonthlySpendUSD      float64          `json:"monthlySpendUSD,omitempty"`
+	MonthlySpendLimitUSD float64          `json:"monthlySpendLimitUSD,omitempty"`
+	MonthlySpendResetAt  string           `json:"monthlySpendResetAt,omitempty"`
+	MonthlySpendWarning  string           `json:"monthlySpendWarning,omitempty"`
+	Warnings             []string         `json:"warnings,omitempty"`
+	ActiveProcs          []ProcSummary    `json:"activeProcs,omitempty"`
+	Sessions             []SessionSummary `json:"sessions,omitempty"`
+	SteeringMessages     []string         `json:"steeringMessages,omitempty"`
+	FollowUpMessages     []string         `json:"followUpMessages,omitempty"`
 }
 
 // Frontend is the factory symbol discovered by PiG's fused Piglet builder.
@@ -188,6 +198,7 @@ type codexSession struct {
 	expandTools          bool
 	patchDetailsExpanded bool
 	planCollapsed        bool
+	sidebarsHidden       bool
 	shortcutsOpen        bool
 	warningsOpen         bool
 	agentsOpen           bool
@@ -590,10 +601,22 @@ func (s *codexSession) HandleInput(data string) bool {
 			if isRuneKey(data, "a") {
 				s.agentsOpen = !s.agentsOpen
 				if s.agentsOpen {
+					s.sidebarsHidden = false
 					s.shortcutsOpen = false
 					s.warningsOpen = false
 					s.ccHelpOpen = false
 					s.initCommandCenterSelectionLocked()
+				}
+				s.paintLocked()
+				return true
+			}
+			// Ctrl+X o hides both sidebars and returns focus to the conversation
+			// without disturbing the draft (codex 0.179 #68006).
+			if isRuneKey(data, "o") {
+				s.sidebarsHidden = !s.sidebarsHidden
+				if s.sidebarsHidden {
+					s.agentsOpen = false
+					s.ccHelpOpen = false
 				}
 				s.paintLocked()
 				return true

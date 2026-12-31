@@ -185,7 +185,7 @@ func TestShellEnvironmentPolicyRealChildProcess(t *testing.T) {
 // process spawned with that exact Env does NOT receive parent provider keys
 // (OPENAI_API_KEY, ANTHROPIC_API_KEY) while receiving DEFAULT_ENV_VARS,
 // env_vars, and explicit env entries (host-side InheritEnv=false awaits
-// PiG#612 + feat/piglet-lock on PiG SDK v0.9.5).
+// PiG#612 + feat/piglet-lock on PiG SDK v0.9.6).
 func TestCodexStdioMCPServerInheritEnvFalseRealChildProcess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX env print test")
