@@ -64,7 +64,6 @@ jobs:
           cat > "$GOWORK_FILE" <<EOF
           go 1.26.0
           use (
-            $GITHUB_WORKSPACE/.pig-src/extensions/sdk
             $GITHUB_WORKSPACE/components/pig-codex/extensions/pig-codex
             $GITHUB_WORKSPACE/piglets/pig-codex/frontend
           )
