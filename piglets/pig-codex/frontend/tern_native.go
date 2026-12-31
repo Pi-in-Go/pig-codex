@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
 	ternfe "github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend"
-	"github.com/stencil-hq/tern-sdk/go/tern"
-	"github.com/stencil-hq/tern-sdk/go/tern/ui"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/tui"
+	"github.com/stencil-hq/tern/sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern/ui"
 )
 
 const (
@@ -26,12 +26,30 @@ const (
 //   - PIG_CODEX_STOCK_TUI=1 declines both native and ANSI (falling back to PiG's stock TUI).
 //   - A nil Getenv on fe.Env (used by some unit tests) declines cleanly.
 type codexNativeUIState struct {
-	mu            sync.Mutex
-	refreshSide   func()
-	planCollapsed bool
-	warningsOpen  bool
-	hasPlan       bool
-	hasWarnings   bool
+	mu             sync.Mutex
+	refreshSide    func()
+	planCollapsed  bool
+	warningsOpen   bool
+	hasPlan        bool
+	hasWarnings    bool
+	ctrlXPending   bool
+	sidebarsHidden bool
+}
+
+func (u *codexNativeUIState) sidebarsAreHidden() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.sidebarsHidden
+}
+
+func (u *codexNativeUIState) toggleSidebars() {
+	u.mu.Lock()
+	u.sidebarsHidden = !u.sidebarsHidden
+	refresh := u.refreshSide
+	u.mu.Unlock()
+	if refresh != nil {
+		refresh()
+	}
 }
 
 func (u *codexNativeUIState) setRefresh(fn func()) {
@@ -54,6 +72,25 @@ func (u *codexNativeUIState) updateAvailability(hasPlan, hasWarnings bool) (plan
 }
 
 func (u *codexNativeUIState) handleKey(ev ternfe.KeyEvent) bool {
+	// Ctrl+X o hides/restores sidebars and returns focus to the conversation
+	// without disturbing the draft (codex 0.179 #68006).
+	u.mu.Lock()
+	if u.ctrlXPending {
+		u.ctrlXPending = false
+		u.mu.Unlock()
+		if ev.Key.Is("o") {
+			u.toggleSidebars()
+			return true
+		}
+	} else {
+		u.mu.Unlock()
+	}
+	if ev.Key.Is("ctrl+x") || tui.MatchesKey(ev.Raw, tui.Key.Ctrl("x")) {
+		u.mu.Lock()
+		u.ctrlXPending = true
+		u.mu.Unlock()
+		return true
+	}
 	// Shift+Tab cycles plan mode via /plan toggle, matching frontend.go:656.
 	if ev.Key.Is("shift+tab") || isShiftTabKey(ev.Raw) {
 		if ev.Send != nil {
@@ -1041,6 +1078,9 @@ func codexSideRegionNodes(ctx ternfe.SideRegionContext, uiState *codexNativeUISt
 	if !ctx.HasFooter || ctx.Cols < 100 {
 		return nil
 	}
+	if uiState != nil && uiState.sidebarsAreHidden() {
+		return nil
+	}
 	f := ctx.Footer
 	st, hasState := parseCodexStateFromFooter(f)
 	var planCollapsed, warningsOpen bool
@@ -1099,8 +1139,30 @@ func codexSideRegionNodes(ctx ternfe.SideRegionContext, uiState *codexNativeUISt
 	if hasState && st.ApprovalPolicy != "" {
 		pairs = append(pairs, ui.Pair{K: ui.T("Approval"), V: ui.T(st.ApprovalPolicy)})
 	}
+	if hasState && st.ApprovalsReviewer != "" {
+		pairs = append(pairs, ui.Pair{K: ui.T("Reviewer"), V: ui.T(st.ApprovalsReviewer)})
+	}
 	if hasState && st.PlanMode {
 		pairs = append(pairs, ui.Pair{K: ui.T("Mode"), V: ui.Spans(ui.Span{T: "Plan mode", S: "accent"})})
+	}
+	if hasState && st.Goal != "" {
+		pairs = append(pairs, ui.Pair{K: ui.T("Goal"), V: ui.Spans(ui.Span{T: oneLine(st.Goal), S: "accent"})})
+	}
+	if hasState && st.Persistent {
+		pairs = append(pairs, ui.Pair{K: ui.T("Persistent"), V: ui.Spans(ui.Span{T: "∞ on", S: "accent"})})
+	}
+	if hasState && (st.MonthlySpendUSD > 0 || st.MonthlySpendLimitUSD > 0) {
+		style := "muted"
+		if st.MonthlySpendWarning != "" {
+			style = "warning"
+		}
+		pairs = append(pairs, ui.Pair{
+			K: ui.T("Spend"),
+			V: ui.Spans(ui.Span{
+				T: fmt.Sprintf("$%.2f/%s", st.MonthlySpendUSD, monthlyLimitLabel(st.MonthlySpendLimitUSD)),
+				S: style,
+			}),
+		})
 	}
 	if ctx.Working {
 		pairs = append(pairs, ui.Pair{K: ui.T("Status"), V: ui.Spans(ui.Span{T: "working", S: "warning"})})
@@ -1311,23 +1373,53 @@ func codexTurnReceipt(ctx ternfe.TurnReceiptContext) (tern.Element, bool) {
 // CodexState queues only when Frame.QueuedMessages is empty).
 func codexDockHeaderNodes(ctx ternfe.DockHeaderContext) []tern.Element {
 	var out []tern.Element
+	var state *CodexState
 	if ctx.HasFooter {
-		if st, ok := parseCodexStateFromFooter(ctx.Footer); ok && st.PlanMode {
-			out = append(out, ui.Row{
-				Common: ui.Common{Key: "planmode", Role: "codex.dock.planmode"},
-				Children: []tern.Element{
-					ui.Badge{Common: ui.Common{Key: "b", Tone: ui.ToneAccent}, Text: "Plan mode"},
-					ui.Text{
-						Common: ui.Common{Key: "h"},
-						Spans:  []ui.Span{{T: "shift+tab to exit", S: "dim"}},
+		if st, ok := parseCodexStateFromFooter(ctx.Footer); ok {
+			state = &st
+			if st.PlanMode {
+				out = append(out, ui.Row{
+					Common: ui.Common{Key: "planmode", Role: "codex.dock.planmode"},
+					Children: []tern.Element{
+						ui.Badge{Common: ui.Common{Key: "b", Tone: ui.ToneAccent}, Text: "Plan mode"},
+						ui.Text{
+							Common: ui.Common{Key: "h"},
+							Spans:  []ui.Span{{T: "shift+tab to exit", S: "dim"}},
+						},
 					},
-				},
-			})
+				})
+			}
+			if st.GoalAwaiting {
+				out = append(out, ui.Text{
+					Common: ui.Common{Key: "goal.awaiting", Role: "codex.dock.goal"},
+					Spans:  []ui.Span{{T: "Goal mode · send the task as your next message", S: "accent"}},
+				})
+			} else if st.Goal != "" {
+				out = append(out, ui.Row{
+					Common: ui.Common{Key: "goal", Role: "codex.dock.goal"},
+					Children: []tern.Element{
+						ui.Badge{Common: ui.Common{Key: "b", Tone: ui.ToneAccent}, Text: "Goal"},
+						ui.Text{Common: ui.Common{Key: "t"}, Spans: []ui.Span{{T: oneLine(st.Goal)}}},
+					},
+				})
+			}
+			if st.Persistent {
+				out = append(out, ui.Text{
+					Common: ui.Common{Key: "persistent", Role: "codex.dock.persistent"},
+					Spans:  []ui.Span{{T: "∞ Persistent", S: "accent"}},
+				})
+			}
 		}
 	}
 
 	steering := ctx.QueuedMessages.Steering
 	followUp := ctx.QueuedMessages.FollowUps
+	// SDK v0.9.6 removed Frame.QueuedMessages; fall back to the extension's
+	// CodexState steering/follow-up snapshot when the hook queue is empty.
+	if len(steering) == 0 && len(followUp) == 0 && state != nil {
+		steering = state.SteeringMessages
+		followUp = state.FollowUpMessages
+	}
 	if len(steering) > 0 || len(followUp) > 0 {
 		var qRows []tern.Element
 		if len(steering) > 0 {
@@ -1372,6 +1464,13 @@ func codexDockHeaderNodes(ctx ternfe.DockHeaderContext) []tern.Element {
 		})
 	}
 	return out
+}
+
+func monthlyLimitLabel(limit float64) string {
+	if limit <= 0 {
+		return "uncapped"
+	}
+	return fmt.Sprintf("$%.2f", limit)
 }
 
 // codexOverlayMapper maps non-View capturing overlays in RegionOverlay to a

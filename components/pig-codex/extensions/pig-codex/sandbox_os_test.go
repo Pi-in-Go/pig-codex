@@ -1519,14 +1519,15 @@ func TestRealEscalationMatrix(t *testing.T) {
 	t.Setenv("CODEX_HOME", filepath.Join(baseDir, "codex-home"))
 
 	type escCase struct {
-		name           string
-		policy         ApprovalPolicy
-		escalated      bool
-		selectReply    any
-		wantPrompted   bool
-		wantPromptSub  string
-		wantFileExists bool
-		repeatForCache bool // run identical command a second time to verify session cache
+		name              string
+		policy            ApprovalPolicy
+		escalated         bool
+		selectReply       any
+		wantPrompted      bool
+		wantPromptSub     string
+		wantFileExists    bool
+		repeatForCache    bool // run identical command a second time to verify session cache
+		repeatFreshPrompt bool // run identical command again and require a fresh retry prompt
 	}
 	cases := []escCase{
 		{
@@ -1588,14 +1589,14 @@ func TestRealEscalationMatrix(t *testing.T) {
 			wantFileExists: true,
 		},
 		{
-			name:           "on_failure_retry_approve_session_caches",
-			policy:         ApprovalOnFailure,
-			escalated:      false,
-			selectReply:    "2. Yes, and don't ask again for this command in this session (a)",
-			wantPrompted:   true,
-			wantPromptSub:  "command failed; retry without sandbox?",
-			wantFileExists: true,
-			repeatForCache: true,
+			name:              "on_failure_retry_requires_fresh_approval",
+			policy:            ApprovalOnFailure,
+			escalated:         false,
+			selectReply:       "2. Yes, and don't ask again for this command in this session (a)",
+			wantPrompted:      true,
+			wantPromptSub:     "command failed; retry without sandbox?",
+			wantFileExists:    true,
+			repeatFreshPrompt: true,
 		},
 		{
 			name:           "on_failure_retry_cancel",
@@ -1682,6 +1683,23 @@ func TestRealEscalationMatrix(t *testing.T) {
 					t.Fatalf("expected second run to write %s: %v", target, err)
 				}
 			}
+			if tc.repeatFreshPrompt {
+				_ = os.Remove(target)
+				h.mu.Lock()
+				h.selectCalls = 0
+				h.selectQueue = []any{"1. Yes, proceed (y)"}
+				h.mu.Unlock()
+				h.sendRequest("run-2", map[string]any{"method": "tool_call", "tool": "exec_command", "tool_call_id": "esc-2", "args": input})
+				h.mu.Lock()
+				calls2 := h.selectCalls
+				h.mu.Unlock()
+				if calls2 != 1 {
+					t.Fatalf("expected sandbox retry to require a fresh approval prompt, got %d prompts", calls2)
+				}
+				if _, err := os.Stat(target); err != nil {
+					t.Fatalf("expected fresh-approved retry to write %s: %v", target, err)
+				}
+			}
 		})
 	}
 }
@@ -1759,4 +1777,61 @@ func TestSavedApprovalAndPrefixRuleParity15Cases(t *testing.T) {
 			t.Fatalf("case 15c: reloaded prefix rule from default.rules did not match")
 		}
 	})
+}
+
+// TestOverlappingSeatbeltGrantsPreserveWriteRestrictions verifies that when a
+// broader writable root overlaps a narrower root (e.g. WorkspaceRoot and a
+// nested WritableRoots entry, or a nested .git/.codex/ReadOnlySubpath), the
+// broader root inherits the child's exclusions (#67096).
+func TestOverlappingSeatbeltGrantsPreserveWriteRestrictions(t *testing.T) {
+	parent := t.TempDir()
+	child := filepath.Join(parent, "nested")
+	if err := os.MkdirAll(filepath.Join(child, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	roDir := filepath.Join(child, "locked")
+	if err := os.MkdirAll(roDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := ExecSandboxConfig{
+		Mode:                SandboxWorkspaceWrite,
+		WorkspaceRoot:       parent,
+		Workdir:             parent,
+		WritableRoots:       []string{child},
+		ReadOnlySubpaths:    []string{roDir},
+		ExcludeSlashTmp:     true,
+		ExcludeTmpdirEnvVar: true,
+	}
+	specs := workspaceWritableRootsFromConfig(cfg)
+	if len(specs) < 2 {
+		t.Fatalf("expected 2 writable root specs, got %+v", specs)
+	}
+	normChildGit := normalizeSandboxPath(filepath.Join(child, ".git"))
+	normRo := normalizeSandboxPath(roDir)
+	parentSpec := specs[0]
+	var hasGit, hasRo bool
+	for _, ex := range parentSpec.ExcludedSubpaths {
+		if ex == normChildGit {
+			hasGit = true
+		}
+		if ex == normRo {
+			hasRo = true
+		}
+	}
+	if !hasGit || !hasRo {
+		t.Fatalf("parent writable root %q missing child exclusions (hasGit=%v hasRo=%v): %+v", parentSpec.Root, hasGit, hasRo, parentSpec.ExcludedSubpaths)
+	}
+
+	if runtime.GOOS == "darwin" && HasOSSandbox() {
+		if err := os.WriteFile(filepath.Join(child, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := newExecManager().start(context.Background(), parent, "echo pwn > nested/.git/HEAD", 5000, 1000, ExecStartOptions{
+			Sandbox: &cfg,
+		})
+		if err == nil && res.ExitCode == 0 {
+			t.Fatalf("expected overlapping Seatbelt grant to deny write into nested/.git/HEAD")
+		}
+	}
 }

@@ -9,13 +9,13 @@
   <img src="https://img.shields.io/badge/Go-1.26+-00ADD8" alt="Go: 1.26+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
   <br>
-  <a href="https://github.com/openai/codex"><img src="https://img.shields.io/badge/Upstream-openai/codex%20b5f14a17b3-8A2BE2" alt="Upstream: openai/codex b5f14a17b3"></a>
-  <a href="https://pi-in-go.dev"><img src="https://img.shields.io/badge/PiG-pi--in--go.dev-25c99b" alt="PiG: pi-in-go.dev"></a>
+  <a href="https://github.com/openai/codex"><img src="https://img.shields.io/badge/Upstream-openai/codex%20cfbdbdcc-8A2BE2" alt="Upstream: openai/codex cfbdbdcc"></a>
+  <a href="https://pi-in-go.dev"><img src="https://img.shields.io/badge/PiG-1.0.0%20%2F%20SDK%20v0.9.6-25c99b" alt="PiG: pi-in-go.dev"></a>
 </p>
 
 ---
 
-`pig-codex` ports [OpenAI Codex CLI](https://github.com/openai/codex) (`b5f14a17b3`, Apache-2.0) to [PiG](https://github.com/MichaelKinsy/PiG) as a single Go binary with a terminal frontend, Tern native surface support, and read-only `~/.codex/config.toml` drop-in loading.
+`pig-codex` ports [OpenAI Codex CLI](https://github.com/openai/codex) (`rust-v0.180.0` / `cfbdbdcc`, Apache-2.0) to [PiG](https://github.com/Pi-in-Go/PiG) 1.0.0 (Go SDK v0.9.6) as a single Go binary with a terminal frontend, Tern native surface support, and read-only `~/.codex/config.toml` drop-in loading.
 
 ## Build and run
 
@@ -38,9 +38,9 @@ pig piglet build dist/staged/piglets/pig-codex/piglet.yaml --format binary --out
 | Surface | Details |
 | --- | --- |
 | Tools | `shell_command`, `exec_command`, `apply_patch` (V4A grammar), `update_plan`, `view_image`, `request_user_input` |
-| Config drop-in | Read-only `~/.codex/config.toml` and `.codex/config.toml` (never modifies `CODEX_HOME`); configured MCP servers start after project trust |
-| Sandbox & approvals | `untrusted`, `on-failure`, `on-request`, `never` paired with `read-only`, `workspace-write`, `danger-full-access` and OS process sandboxing |
-| Commands | `/status`, `/diff`, `/plan`, `/approvals`, `/sandbox`, `/model`, `/effort`, `/statusline`, `/debug-config` |
+| Config drop-in | Read-only `~/.codex/config.toml` and `.codex/config.toml` (never modifies `CODEX_HOME`); configured MCP servers start after project trust; `model_verbosity`, `model_reasoning_summary`, `approvals_reviewer`, and monthly spend limit |
+| Sandbox & approvals | `untrusted`, `on-failure`, `on-request`, `never` paired with `read-only`, `workspace-write`, `danger-full-access` and OS process sandboxing; automatic approval review default for eligible `workspace-write` sessions; symlink-preserving read-only sandbox rules |
+| Commands | `/status` (monthly spend 70%/85% warnings), `/diff`, `/plan`, `/goal`, `/persistent`, `/approvals`, `/sandbox`, `/model`, `/effort`, `/statusline` (custom MCP footer), `/debug-config`, `/review` with `--effort`/`--verbosity`/`--reasoning-summary` |
 
 ## Layout
 

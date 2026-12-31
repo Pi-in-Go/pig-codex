@@ -17,7 +17,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const (
@@ -580,9 +580,8 @@ func (s *codexRuntime) execCommandTool(ctx sdk.Context, params map[string]any) (
 	if !bypassSandbox && HasOSSandbox() && pol == ApprovalOnFailure && !res.Running && looksLikeSandboxDenial(res.ExitCode, res.Output) {
 		prefixRule := stringSliceParam(params["prefix_rule"])
 		retryReason := "command failed; retry without sandbox?"
-		retryKey := execKey
-		retryKey.SandboxPermissions = "require_escalated"
-		if blocked, _ := s.promptExecApproval(ctx, retryKey, cmdStr, retryReason, prefixRule, params["additional_permissions"] != nil); !blocked {
+		retryKey := BuildSandboxRetryApprovalKey(root, cmdStr, params)
+		if blocked, _ := s.promptExecApprovalWithOptions(ctx, retryKey, cmdStr, retryReason, prefixRule, params["additional_permissions"] != nil, true); !blocked {
 			retryOpts := startOpts
 			retryCfg := *sbCfg
 			retryCfg.Bypass = true

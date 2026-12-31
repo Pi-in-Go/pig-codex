@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const (
@@ -1246,6 +1246,24 @@ func (s *codexRuntime) refreshSessions(ctx sdk.Context) []SessionSummary {
 	}
 
 	sessions := discoverSessionsWithActive(codexHome, agentDir, cwd, activeFile, activeID, activeName, activeStatus, gitBranch)
+	s.mu.RLock()
+	archived := make(map[string]bool, len(s.cfg.ArchivedSessions))
+	for _, id := range s.cfg.ArchivedSessions {
+		if id != "" {
+			archived[id] = true
+		}
+	}
+	s.mu.RUnlock()
+	if len(archived) > 0 {
+		filtered := make([]SessionSummary, 0, len(sessions))
+		for _, sess := range sessions {
+			if archived[sess.ID] && !sess.Active {
+				continue
+			}
+			filtered = append(filtered, sess)
+		}
+		sessions = filtered
+	}
 	s.mu.Lock()
 	s.sessions = sessions
 	s.mu.Unlock()
@@ -1313,6 +1331,7 @@ func (s *codexRuntime) takeoverSession(ctx sdk.Context, target string) error {
 		s.mu.Lock()
 		s.plan = nil
 		s.linkedCodex = nil
+		s.lastInjectedAgents = ""
 		s.mu.Unlock()
 		s.refreshSessions(ctx)
 		s.publishState(ctx)
@@ -1389,6 +1408,10 @@ func (s *codexRuntime) takeoverSession(ctx sdk.Context, target string) error {
 			if res.Cancelled {
 				return sendCommandOutput(ctx, "Session switch cancelled.")
 			}
+			s.mu.Lock()
+			s.lastInjectedAgents = ""
+			s.mu.Unlock()
+			s.syncInjectedAgentsFromBranch(ctx)
 			s.restoreLinkedCodexFromContext(ctx)
 			s.refreshSessions(ctx)
 			s.publishState(ctx)
@@ -1410,6 +1433,10 @@ func (s *codexRuntime) switchOrTakeoverSummary(ctx sdk.Context, sess SessionSumm
 		if res.Cancelled {
 			return sendCommandOutput(ctx, "Session switch cancelled.")
 		}
+		s.mu.Lock()
+		s.lastInjectedAgents = ""
+		s.mu.Unlock()
+		s.syncInjectedAgentsFromBranch(ctx)
 		s.restoreLinkedCodexFromContext(ctx)
 		s.refreshSessions(ctx)
 		s.publishState(ctx)

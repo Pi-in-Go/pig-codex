@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // Upstream approval option labels from codex-rs/tui/src/bottom_pane/approval_overlay.rs.
@@ -290,6 +290,16 @@ func BuildExecApprovalKey(root, cmd string, params map[string]any) ExecApprovalK
 		SandboxPermissions:    sbPerms,
 		AdditionalPermissions: addPerms,
 	}
+}
+
+// BuildSandboxRetryApprovalKey builds the distinct approval key for retrying a
+// sandboxed command without sandbox restrictions (codex 0.179 #67933): it
+// always requests escalated permissions and never reuses the sandboxed
+// command's approval scope.
+func BuildSandboxRetryApprovalKey(root, cmd string, params map[string]any) ExecApprovalKey {
+	key := BuildExecApprovalKey(root, cmd, params)
+	key.SandboxPermissions = "require_escalated"
+	return key
 }
 
 func (k ExecApprovalKey) cacheKey() string {
@@ -690,7 +700,22 @@ func (s *codexRuntime) promptExecApproval(
 	prefixRule []string,
 	hasAdditionalPermissions bool,
 ) (bool, string) {
-	if s.approvals != nil && s.approvals.isCommandApproved(key) {
+	return s.promptExecApprovalWithOptions(ctx, key, cmd, reason, prefixRule, hasAdditionalPermissions, false)
+}
+
+// promptExecApprovalWithOptions lets a sandbox retry require a fresh decision
+// even when the same command was approved for the session under another scope
+// (codex 0.179 #67933).
+func (s *codexRuntime) promptExecApprovalWithOptions(
+	ctx sdk.Context,
+	key ExecApprovalKey,
+	cmd string,
+	reason string,
+	prefixRule []string,
+	hasAdditionalPermissions bool,
+	ignoreCache bool,
+) (bool, string) {
+	if !ignoreCache && s.approvals != nil && s.approvals.isCommandApproved(key) {
 		return false, ""
 	}
 	if !ctx.HasUI() {

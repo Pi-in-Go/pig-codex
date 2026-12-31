@@ -12,13 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // ── Test 1: Read-only ~/.codex/config.toml drop-in (SHA256 unchanged!) ───────
@@ -399,33 +400,39 @@ type wireEnvelope struct {
 }
 
 type testHost struct {
-	t                *testing.T
-	conn             net.Conn
-	writeMu          sync.Mutex
-	mu               sync.Mutex
-	handlers         map[string]int
-	commands         []string
-	statuses         map[string]string
-	messages         []string
-	outputs          []string
-	userMessages     []string
-	notifies         []string
-	confirmPrompts   []string
-	selectQueue      []any
-	selectCalls      int
-	lastSelectTitle  string
-	inputQueue       []any
-	confirmResult    bool
-	thinkingLevels   []string
-	resolvedModels   []string
-	resolveModelErr  string
-	shutdownCalled   bool
-	newSessionCalls  int
-	mcpRegistered    map[string]sdk.McpServerConfig
-	mcpRegisterLog   []string
-	mcpUnregisterLog []string
-	respCh           map[string]chan wireEnvelope
-	done             chan struct{}
+	t                   *testing.T
+	conn                net.Conn
+	writeMu             sync.Mutex
+	mu                  sync.Mutex
+	handlers            map[string]int
+	commands            []string
+	statuses            map[string]string
+	messages            []string
+	outputs             []string
+	userMessages        []string
+	notifies            []string
+	confirmPrompts      []string
+	selectQueue         []any
+	selectCalls         int
+	lastSelectTitle     string
+	inputQueue          []any
+	confirmResult       bool
+	thinkingLevels      []string
+	resolvedModels      []string
+	resolveModelErr     string
+	shutdownCalled      bool
+	newSessionCalls     int
+	mcpRegistered       map[string]sdk.McpServerConfig
+	mcpRegisterLog      []string
+	mcpUnregisterLog    []string
+	editorText          string
+	pastedTexts         []string
+	branchEntries       []sdk.BranchEntry
+	sessionExtraEntries []json.RawMessage
+	completeText        string
+	completeCalls       int
+	respCh              map[string]chan wireEnvelope
+	done                chan struct{}
 }
 
 func startExtensionHarness(t *testing.T, cwd string) (*testHost, func()) {
@@ -486,7 +493,13 @@ func startExtensionHarnessMode(t *testing.T, cwd, mode string, hasUI bool) (*tes
 		"height": 40,
 		"state": map[string]any{
 			"hasUI": hasUI,
-			"model": map[string]any{"id": "gpt-5-codex", "provider": "openai"},
+			"model": map[string]any{
+				"id":                 "gpt-5-codex",
+				"provider":           "openai",
+				"inputCostPer1M":     10.0,
+				"outputCostPer1M":    50.0,
+				"cacheReadCostPer1M": 0.0,
+			},
 		},
 	})
 	h.writeFrame(wireEnvelope{Type: "ready", Ready: readyPayload})
@@ -657,7 +670,85 @@ func (h *testHost) handleHostCallRaw(id, method string, args map[string]any, raw
 		h.shutdownCalled = true
 		h.mu.Unlock()
 	case "watchSessionLog":
-		result = map[string]any{"entries": []any{}, "entryCount": 0, "hasMore": false, "leafId": ""}
+		cursor := 0
+		if c, ok := args["cursor"].(float64); ok {
+			cursor = int(c)
+		}
+		h.mu.Lock()
+		branch := slices.Clone(h.branchEntries)
+		extras := slices.Clone(h.sessionExtraEntries)
+		h.mu.Unlock()
+		entries := make([]json.RawMessage, 0, len(branch)+len(extras))
+		var leafID string
+		for i, b := range branch {
+			id := b.ID
+			if id == "" {
+				id = fmt.Sprintf("e-%d", i+1)
+			}
+			parentID := leafID
+			leafID = id
+			var rawEntry []byte
+			if b.Type == "custom_message" {
+				rawEntry, _ = json.Marshal(map[string]any{
+					"type":     "custom_message",
+					"id":       id,
+					"parentId": parentID,
+					"content":  b.Content,
+				})
+			} else {
+				msg := map[string]any{
+					"role":    b.Role,
+					"content": b.Content,
+				}
+				if b.Usage != nil {
+					msg["usage"] = b.Usage
+				}
+				rawEntry, _ = json.Marshal(map[string]any{
+					"type":     "message",
+					"id":       id,
+					"parentId": parentID,
+					"message":  msg,
+				})
+			}
+			entries = append(entries, rawEntry)
+		}
+		for _, raw := range extras {
+			if len(raw) == 0 {
+				continue
+			}
+			entries = append(entries, raw)
+			var rec struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(raw, &rec) == nil && rec.ID != "" {
+				leafID = rec.ID
+			}
+		}
+		if cursor < 0 {
+			cursor = 0
+		}
+		if cursor > len(entries) {
+			cursor = len(entries)
+		}
+		result = map[string]any{
+			"entries":    entries[cursor:],
+			"entryCount": len(entries),
+			"hasMore":    false,
+			"leafId":     leafID,
+		}
+	case "getLeafID":
+		h.mu.Lock()
+		n := len(h.branchEntries)
+		var leaf any
+		if n > 0 {
+			id := h.branchEntries[n-1].ID
+			if id == "" {
+				id = fmt.Sprintf("e-%d", n)
+			}
+			leaf = id
+		}
+		h.mu.Unlock()
+		result = map[string]any{"leafId": leaf}
 	case "getSessionID":
 		result = map[string]any{"sessionId": "test-session-1"}
 	case "getSessionFile":
@@ -689,6 +780,85 @@ func (h *testHost) handleHostCallRaw(id, method string, args map[string]any, raw
 		result = map[string]any{"messages": []string{}}
 	case "getFollowUpMessages":
 		result = map[string]any{"messages": []string{}}
+	case "ui.getEditorText":
+		h.mu.Lock()
+		txt := h.editorText
+		h.mu.Unlock()
+		result = map[string]any{"text": txt}
+	case "ui.setEditorText":
+		txt, _ := args["text"].(string)
+		h.mu.Lock()
+		h.editorText = txt
+		h.mu.Unlock()
+	case "ui.pasteToEditor":
+		txt, _ := args["text"].(string)
+		h.mu.Lock()
+		h.editorText += txt
+		h.pastedTexts = append(h.pastedTexts, txt)
+		h.mu.Unlock()
+	case "getBranch":
+		h.mu.Lock()
+		branch := slices.Clone(h.branchEntries)
+		h.mu.Unlock()
+		result = map[string]any{"branch": branch}
+	case "appendEntry":
+		customType, _ := args["customType"].(string)
+		data, hasData := args["data"]
+		h.mu.Lock()
+		parentID := ""
+		if n := len(h.sessionExtraEntries); n > 0 {
+			var rec struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(h.sessionExtraEntries[n-1], &rec) == nil {
+				parentID = rec.ID
+			}
+		} else if n := len(h.branchEntries); n > 0 {
+			id := h.branchEntries[n-1].ID
+			if id == "" {
+				id = fmt.Sprintf("e-%d", n)
+			}
+			parentID = id
+		}
+		entryID := fmt.Sprintf("x-%d", len(h.sessionExtraEntries)+1)
+		entry := map[string]any{
+			"type":       "custom",
+			"id":         entryID,
+			"parentId":   parentID,
+			"customType": customType,
+		}
+		if hasData {
+			entry["data"] = data
+		}
+		rawEntry, _ := json.Marshal(entry)
+		h.sessionExtraEntries = append(h.sessionExtraEntries, rawEntry)
+		entryCount := len(h.branchEntries) + len(h.sessionExtraEntries)
+		notifyArgs, _ := json.Marshal(map[string]any{
+			"state": map[string]any{
+				"session": map[string]any{
+					"sessionId":       "test-session-1",
+					"leafId":          entryID,
+					"entriesAppended": []json.RawMessage{rawEntry},
+					"entryCount":      entryCount,
+				},
+			},
+		})
+		h.mu.Unlock()
+		notifyRaw, _ := json.Marshal(map[string]any{"method": "state_update", "args": json.RawMessage(notifyArgs)})
+		h.writeFrame(wireEnvelope{Type: "notify", Notify: notifyRaw})
+		result = map[string]any{"ok": true}
+	case "getModelAuth":
+		result = map[string]any{"auth": map[string]any{"type": "api_key"}}
+	case "complete":
+		h.mu.Lock()
+		h.completeCalls++
+		txt := h.completeText
+		h.mu.Unlock()
+		if txt == "" {
+			result = map[string]any{"error": "offline"}
+		} else {
+			result = map[string]any{"text": txt}
+		}
 	case "registerMcpServer":
 		var decl struct {
 			Name   string              `json:"name"`

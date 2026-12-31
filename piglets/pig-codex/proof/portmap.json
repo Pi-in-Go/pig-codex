@@ -7,102 +7,867 @@
     {
       "id": "tool:shell_command",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/tools.go", "symbol": "RunShellCommand" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestRunShellCommandTimeoutAndSuccess" }]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/tools.go",
+          "symbol": "codexRuntime.execCommandTool"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestRunShellCommandTimeoutAndSuccess"
+        }
+      ]
     },
     {
       "id": "tool:apply_patch",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/apply_patch.go", "symbol": "ApplyPatch" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestApplyPatchFullLifecycleAndSandbox" }],
-      "proofCases": ["e2e/codex-apply-patch-and-update-plan"]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/apply_patch.go",
+          "symbol": "ApplyPatch"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestApplyPatchFullLifecycleAndSandbox"
+        }
+      ],
+      "proofCases": [
+        "e2e/codex-apply-patch-and-update-plan"
+      ]
     },
     {
       "id": "tool:update_plan",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/tools.go", "symbol": "parsePlanSteps" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestExtensionLifecycleToolsAndSlashCommands" }],
-      "proofCases": ["e2e/codex-apply-patch-and-update-plan"]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/tools.go",
+          "symbol": "parsePlanSteps"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestExtensionLifecycleToolsAndSlashCommands"
+        }
+      ],
+      "proofCases": [
+        "e2e/codex-apply-patch-and-update-plan"
+      ]
     },
     {
       "id": "tool:view_image",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/tools.go", "symbol": "registerTools" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestExtensionLifecycleToolsAndSlashCommands" }]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/tools.go",
+          "symbol": "registerTools"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestExtensionLifecycleToolsAndSlashCommands"
+        }
+      ]
     },
     {
       "id": "tool:request_user_input",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/tools.go", "symbol": "registerTools" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestExtensionLifecycleToolsAndSlashCommands" }]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/tools.go",
+          "symbol": "registerTools"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestExtensionLifecycleToolsAndSlashCommands"
+        }
+      ]
     },
     {
       "id": "command:status",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/extension.go", "symbol": "Extension" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestExtensionLifecycleToolsAndSlashCommands" }]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension.go",
+          "symbol": "Extension"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestExtensionLifecycleToolsAndSlashCommands"
+        }
+      ]
     },
     {
       "id": "command:diff",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/extension.go", "symbol": "Extension" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestExtensionLifecycleToolsAndSlashCommands" }]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension.go",
+          "symbol": "Extension"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestExtensionLifecycleToolsAndSlashCommands"
+        }
+      ]
     },
     {
       "id": "command:plan",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/extension.go", "symbol": "Extension" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestExtensionLifecycleToolsAndSlashCommands" }]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension.go",
+          "symbol": "Extension"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestExtensionLifecycleToolsAndSlashCommands"
+        }
+      ]
     },
     {
       "id": "command:approvals",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/extension.go", "symbol": "Extension" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestExtensionLifecycleToolsAndSlashCommands" }]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension.go",
+          "symbol": "Extension"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestExtensionLifecycleToolsAndSlashCommands"
+        }
+      ]
     },
     {
       "id": "command:sandbox",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/extension.go", "symbol": "Extension" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestExtensionLifecycleToolsAndSlashCommands" }]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension.go",
+          "symbol": "Extension"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestExtensionLifecycleToolsAndSlashCommands"
+        }
+      ]
     },
     {
       "id": "command:effort",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/extension.go", "symbol": "Extension" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestExtensionLifecycleToolsAndSlashCommands" }]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension.go",
+          "symbol": "Extension"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestExtensionLifecycleToolsAndSlashCommands"
+        }
+      ]
     },
     {
       "id": "command:statusline",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/extension.go", "symbol": "Extension" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestExtensionLifecycleToolsAndSlashCommands" }]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension.go",
+          "symbol": "Extension"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestExtensionLifecycleToolsAndSlashCommands"
+        }
+      ]
     },
     {
       "id": "command:debug-config",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/extension.go", "symbol": "Extension" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestExtensionLifecycleToolsAndSlashCommands" }]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension.go",
+          "symbol": "Extension"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestExtensionLifecycleToolsAndSlashCommands"
+        }
+      ]
     },
     {
       "id": "config:codex-toml-dropin",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/config.go", "symbol": "LoadConfig" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestConfigDropInReadOnlyAndPrecedence" }],
-      "proofCases": ["dropin/codex-config-readonly-dropin"]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/config.go",
+          "symbol": "LoadConfig"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestConfigDropInReadOnlyAndPrecedence"
+        }
+      ],
+      "proofCases": [
+        "dropin/codex-config-readonly-dropin"
+      ]
     },
     {
       "id": "policy:approval-sandbox",
       "status": "PORTED",
-      "code": [{ "file": "components/pig-codex/extensions/pig-codex/policy.go", "symbol": "EvaluateShellCommand" }],
-      "unitTests": [{ "file": "components/pig-codex/extensions/pig-codex/extension_test.go", "symbol": "TestPolicyEvaluator" }]
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/policy.go",
+          "symbol": "EvaluateShellCommand"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension_test.go",
+          "symbol": "TestPolicyEvaluator"
+        }
+      ]
     },
     {
       "id": "ui:d91-codex-tui",
       "status": "PORTED",
-      "code": [{ "file": "piglets/pig-codex/frontend/frontend.go", "symbol": "Frontend" }],
-      "unitTests": [{ "file": "piglets/pig-codex/frontend/frontend_test.go", "symbol": "TestPlanBoxRenderingAndCollapseToggle" }],
-      "proofCases": ["pty/codex-d91-startup-resize-and-box-invariants"]
+      "code": [
+        {
+          "file": "piglets/pig-codex/frontend/frontend.go",
+          "symbol": "Frontend"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-codex/frontend/frontend_test.go",
+          "symbol": "TestPlanBoxRenderingAndCollapseToggle"
+        }
+      ],
+      "proofCases": [
+        "pty/codex-d91-startup-resize-and-box-invariants"
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:base_model_instructions",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "ResolveBaseModelInstructions"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptTemplatesMatchPinnedUpstreamFixtures"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:permissions_sandbox_read_only",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "RenderPermissionsInstructions"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptTemplatesMatchPinnedUpstreamFixtures"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:permissions_sandbox_workspace_write",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "RenderPermissionsInstructions"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptTemplatesMatchPinnedUpstreamFixtures"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:permissions_sandbox_danger_full_access",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "RenderPermissionsInstructions"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptTemplatesMatchPinnedUpstreamFixtures"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:approval_policy_on_request",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "renderApprovalInstructions"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptTemplatesMatchPinnedUpstreamFixtures"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:approval_policy_on_request_permissions",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "renderApprovalInstructions"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptTemplatesMatchPinnedUpstreamFixtures"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:approval_policy_unless_trusted",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "renderApprovalInstructions"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptTemplatesMatchPinnedUpstreamFixtures"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:approval_policy_never",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "renderApprovalInstructions"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptTemplatesMatchPinnedUpstreamFixtures"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:approved_command_prefixes",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "formatApprovedCommandPrefixes"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptTemplatesMatchPinnedUpstreamFixtures"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:collaboration_mode_plan",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "RenderCollaborationModeFragment"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptTemplatesMatchPinnedUpstreamFixtures"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:collaboration_mode_default",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "RenderCollaborationModeFragment"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptTemplatesMatchPinnedUpstreamFixtures"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:agents_md_user_instructions",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/extension.go",
+          "symbol": "codexRuntime.nextAgentsUserInstructionsDiff"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestAgentsMDInjectedAsUserRoleWorldStateDiff"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:environment_context",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "RenderEnvironmentContext"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptAssemblyAndPlanModeContradictionFixed"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:developer_and_managed_instructions",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/config.go",
+          "symbol": "applyRequirementsLayer"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestManagedConfigAndRequirementsLayerEnforcement"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:compaction_prompts",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/commands_parity.go",
+          "symbol": "codexRuntime.cmdCompact"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptTemplatesMatchPinnedUpstreamFixtures"
+        }
+      ]
+    },
+    {
+      "id": "model-prompts:prompt:update_plan_stripper",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/prompts.go",
+          "symbol": "StripUpdatePlanInstructions"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestPromptAssemblyAndPlanModeContradictionFixed"
+        }
+      ]
+    },
+    {
+      "id": "model-tools:tool:write_stdin",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/tools.go",
+          "symbol": "codexRuntime.writeStdinTool"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestAllTenDeclaredToolsEndToEnd"
+        }
+      ]
+    },
+    {
+      "id": "model-tools:tool:request_permissions",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/tools.go",
+          "symbol": "codexRuntime.requestPermissionsTool"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestAllTenDeclaredToolsEndToEnd"
+        }
+      ]
+    },
+    {
+      "id": "model-tools:tool:web_search",
+      "status": "GAP",
+      "why": "Missing PiG host API: sdk.ToolDefinition supports function/grammar tools only; no hosted provider web_search tool spec (ToolSpec::WebSearch) in SDK."
+    },
+    {
+      "id": "model-tools:tool:list_mcp_resources",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/tools.go",
+          "symbol": "codexRuntime.listMcpResourcesTool"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestAllTenDeclaredToolsEndToEnd"
+        }
+      ]
+    },
+    {
+      "id": "model-tools:tool:list_mcp_resource_templates",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/tools.go",
+          "symbol": "codexRuntime.listMcpResourceTemplatesTool"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestAllTenDeclaredToolsEndToEnd"
+        }
+      ]
+    },
+    {
+      "id": "model-tools:tool:read_mcp_resource",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/tools.go",
+          "symbol": "codexRuntime.readMcpResourceTool"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestAllTenDeclaredToolsEndToEnd"
+        }
+      ]
+    },
+    {
+      "id": "slash-commands:command:rename",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/commands_parity.go",
+          "symbol": "codexRuntime.cmdRename"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestSlashCommandsUpstreamOrderAndParityCommands"
+        }
+      ]
+    },
+    {
+      "id": "slash-commands:command:new",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/commands_parity.go",
+          "symbol": "codexRuntime.cmdNew"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestSlashCommandsUpstreamOrderAndParityCommands"
+        }
+      ]
+    },
+    {
+      "id": "slash-commands:command:fork",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/commands_parity.go",
+          "symbol": "codexRuntime.cmdFork"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestSlashCommandsUpstreamOrderAndParityCommands"
+        }
+      ]
+    },
+    {
+      "id": "tui-layout:modal:approval_overlay",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-codex/frontend/render.go",
+          "symbol": "codexSession.renderApprovalSelectorLocked"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-codex/frontend/frontend_test.go",
+          "symbol": "TestApprovalOverlayExecPatchAndComposerPopups"
+        }
+      ]
+    },
+    {
+      "id": "execpolicy:rule:amend_allow_prefix_rule",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/approvals.go",
+          "symbol": "AppendAllowPrefixRule"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestApprovalsChoicesSessionAndPrefixRulePersistence"
+        }
+      ]
+    },
+    {
+      "id": "sandboxing:os:macos_seatbelt_profile",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/sandbox_os.go",
+          "symbol": "BuildSeatbeltArgs"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/sandbox_os_test.go",
+          "symbol": "TestRealOSSandboxContainment"
+        }
+      ]
+    },
+    {
+      "id": "sandboxing:os:linux_bwrap_landlock",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/sandbox_os.go",
+          "symbol": "RegisterSyntheticMountTargets"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/sandbox_os_test.go",
+          "symbol": "TestUpstreamSandboxPolicyExtendedCorpus"
+        }
+      ]
+    },
+    {
+      "id": "tui-keys:key:toggle_shortcuts_question_mark",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "piglets/pig-codex/frontend/render.go",
+          "symbol": "codexSession.renderShortcutsDrawerLocked"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "piglets/pig-codex/frontend/frontend_test.go",
+          "symbol": "TestShortcutsDrawerToggleAndFlatShadedComposer"
+        }
+      ]
+    },
+    {
+      "id": "slash-commands:command:mention",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/commands_parity.go",
+          "symbol": "codexRuntime.cmdMention"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestUnblockedSlashCommandsAndHostBlockedNotices"
+        }
+      ]
+    },
+    {
+      "id": "slash-commands:command:recap",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/commands_parity.go",
+          "symbol": "codexRuntime.cmdRecap"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestUnblockedSlashCommandsAndHostBlockedNotices"
+        }
+      ]
+    },
+    {
+      "id": "slash-commands:command:btw",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/commands_parity.go",
+          "symbol": "codexRuntime.cmdBtw"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestUnblockedSlashCommandsAndHostBlockedNotices"
+        }
+      ]
+    },
+    {
+      "id": "slash-commands:command:worktree",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/commands_parity.go",
+          "symbol": "codexRuntime.cmdWorktree"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestUnblockedSlashCommandsAndHostBlockedNotices"
+        }
+      ]
+    },
+    {
+      "id": "slash-commands:command:archive",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/commands_parity.go",
+          "symbol": "codexRuntime.cmdArchive"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestUnblockedSlashCommandsAndHostBlockedNotices"
+        }
+      ]
+    },
+    {
+      "id": "slash-commands:command:presets",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/commands_parity.go",
+          "symbol": "codexRuntime.cmdPresets"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestUnblockedSlashCommandsAndHostBlockedNotices"
+        }
+      ]
+    },
+    {
+      "id": "slash-commands:command:experimental",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/commands_parity.go",
+          "symbol": "codexRuntime.cmdExperimental"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestUnblockedSlashCommandsAndHostBlockedNotices"
+        }
+      ]
+    },
+    {
+      "id": "slash-commands:command:hooks",
+      "status": "PORTED",
+      "code": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/commands_parity.go",
+          "symbol": "codexRuntime.cmdHooks"
+        }
+      ],
+      "unitTests": [
+        {
+          "file": "components/pig-codex/extensions/pig-codex/parity_test.go",
+          "symbol": "TestUnblockedSlashCommandsAndHostBlockedNotices"
+        }
+      ]
     }
   ]
 }

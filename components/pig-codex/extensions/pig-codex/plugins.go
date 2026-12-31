@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const agentPluginSchemaV1 = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"

@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	fe "github.com/MichaelKinsy/PiG/extensions/sdk/frontend"
-	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
 	ternfe "github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend"
 	"github.com/MichaelKinsy/pigpen/piglets/pig-tern/frontend/terntest"
-	"github.com/stencil-hq/tern-sdk/go/tern"
-	"github.com/stencil-hq/tern-sdk/go/tern/ui"
+	fe "github.com/Pi-in-Go/PiG/extensions/sdk/frontend"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/tui"
+	"github.com/stencil-hq/tern/sdk/go/tern"
+	"github.com/stencil-hq/tern/sdk/go/tern/ui"
 )
 
 func TestTernNativeBrandWelcomeAndStructuredTranscript(t *testing.T) {
@@ -121,8 +121,17 @@ func TestTernNativeBrandWelcomeAndStructuredTranscript(t *testing.T) {
 			},
 		},
 	)
-	if toasts := terntest.NodesByKind(ops, tern.KindToast); len(toasts) == 0 {
-		t.Fatalf("expected native toast node in %#v", ops)
+	// In SDK v0.9.6 / pig-tern v1.0.1, fe.Toast renders as an ANSI notice
+	// (chatPart "notice"), not a Tern toast kind.
+	foundNotice := false
+	for _, n := range terntest.NodesByKind(ops, tern.KindAnsi) {
+		if terntest.StringProp(n, "chatPart") == "notice" &&
+			strings.Contains(terntest.StringProp(n, "text"), "sandbox read-only") {
+			foundNotice = true
+		}
+	}
+	if !foundNotice {
+		t.Fatalf("expected native notice node in %#v", ops)
 	}
 	if rules := terntest.NodesByRole(ops, "codex.compaction"); len(rules) != 1 || rules[0]["k"] != tern.KindRule {
 		t.Fatalf("expected compaction rule via ToastMapper, got %#v", rules)
@@ -349,12 +358,11 @@ func TestTernNativeToolCardsAndExploredGrouping(t *testing.T) {
 	}
 }
 
-func TestTernNativeSidebarWorkingStopAutocompletePickersAndReceipt(t *testing.T) {
+func TestTernNativeSidebarWorkingStopPickersAndReceipt(t *testing.T) {
 	host := terntest.NewHost(t)
 	host.OpenReady(Frontend(), nil)
 
 	start := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	end := start.Add(3 * time.Second)
 
 	stateJSON, err := json.Marshal(CodexState{
 		Model:          "gpt-5.3-codex",
@@ -390,19 +398,7 @@ func TestTernNativeSidebarWorkingStopAutocompletePickersAndReceipt(t *testing.T)
 			Region: fe.RegionDock,
 			ID:     "editor",
 			Index:  1,
-			Node: fe.Editor{
-				Text:     "/ap",
-				Cursor:   3,
-				Sendable: true,
-				Autocomplete: &fe.Autocomplete{
-					Prefix:   "/ap",
-					Selected: 0,
-					Total:    1,
-					Items: []fe.AutocompleteItem{
-						{Value: "/approvals", Label: "/approvals", Description: "Configure approval policy"},
-					},
-				},
-			},
+			Node:   fe.Editor{Text: "/ap", Cursor: 3, Sendable: true},
 		},
 		fe.Op{
 			Kind:   fe.Insert,
@@ -463,12 +459,9 @@ func TestTernNativeSidebarWorkingStopAutocompletePickersAndReceipt(t *testing.T)
 		t.Fatalf("expected 1 codex.dock.planmode row in dock header, got %#v", pm)
 	}
 
-	// Native picker and autocomplete overlay.
+	// Native picker.
 	if pickers := terntest.NodesByKind(ops, tern.KindPicker); len(pickers) != 1 {
 		t.Fatalf("expected 1 native picker node, got %d", len(pickers))
-	}
-	if ac := terntest.NodesByRole(ops, "pig.autocomplete"); len(ac) != 1 {
-		t.Fatalf("expected 1 pig.autocomplete overlay, got %d", len(ac))
 	}
 
 	// Working row with Stop button wired to Env.Interrupt.
@@ -485,7 +478,7 @@ func TestTernNativeSidebarWorkingStopAutocompletePickersAndReceipt(t *testing.T)
 		return host.Interrupts() == 1
 	})
 
-	// Removing working and reporting LastTurnEndedAt renders the turn receipt.
+	// Removing working renders the turn receipt.
 	ops = host.ApplyOps(
 		fe.Op{
 			Kind:   fe.Update,
@@ -496,7 +489,6 @@ func TestTernNativeSidebarWorkingStopAutocompletePickersAndReceipt(t *testing.T)
 				Model:             "gpt-5.3-codex",
 				ThinkingLevel:     "high",
 				ContextUsage:      fe.ContextUsage{Percent: 25, Tokens: 50000, ContextWindow: 200000},
-				LastTurnEndedAt:   end,
 				ExtensionStatuses: []string{codexStatePrefix + string(stateJSON)},
 			},
 		},
@@ -716,31 +708,83 @@ func TestTernOnKeyShiftTabCtrlPAndF2(t *testing.T) {
 	})
 }
 
-// TestTernQueuedMessagesAndOverlayButtons verifies Frame.QueuedMessages
-// rendering in codexDockHeaderNodes and real Confirm/Close buttons in
-// codexOverlayMapper wired to OverlayContext.Confirm / OverlayContext.Dismiss.
+func TestTernCtrlXOToHidesSidebar(t *testing.T) {
+	uiState := &codexNativeUIState{}
+	if !uiState.handleKey(ternfe.KeyEvent{Key: tern.Key{Name: "x", Ctrl: true}}) {
+		t.Fatalf("expected Ctrl+X leader to be consumed")
+	}
+	if !uiState.handleKey(ternfe.KeyEvent{Key: tern.Key{Name: "o"}}) {
+		t.Fatalf("expected Ctrl+X o chord to be consumed")
+	}
+	if !uiState.sidebarsAreHidden() {
+		t.Fatalf("expected sidebars hidden after Ctrl+X o")
+	}
+	stateJSON, err := json.Marshal(CodexState{Model: "gpt-5.3-codex", Cwd: "/tmp/work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := ternfe.SideRegionContext{
+		Cols:      120,
+		HasFooter: true,
+		Footer:    fe.Footer{Model: "gpt-5.3-codex", ExtensionStatuses: []string{codexStatePrefix + string(stateJSON)}},
+	}
+	if nodes := codexSideRegionNodes(ctx, uiState); len(nodes) != 0 {
+		t.Fatalf("expected side region hidden, got %d nodes", len(nodes))
+	}
+	if !uiState.handleKey(ternfe.KeyEvent{Key: tern.Key{Name: "x", Ctrl: true}}) ||
+		!uiState.handleKey(ternfe.KeyEvent{Key: tern.Key{Name: "o"}}) {
+		t.Fatalf("expected second Ctrl+X o chord to be consumed")
+	}
+	if uiState.sidebarsAreHidden() {
+		t.Fatalf("expected sidebars restored after second Ctrl+X o")
+	}
+	if nodes := codexSideRegionNodes(ctx, uiState); len(nodes) == 0 {
+		t.Fatalf("expected side region visible after restoring")
+	}
+}
+
+// TestTernQueuedMessagesAndOverlayButtons verifies CodexState queued-message
+// rendering in codexDockHeaderNodes (the ternfe.DockHeaderContext queue fallback)
+// and real Confirm/Close buttons in codexOverlayMapper wired to
+// OverlayContext.Confirm / OverlayContext.Dismiss.
 func TestTernQueuedMessagesAndOverlayButtons(t *testing.T) {
 	host := terntest.NewHost(t)
 	host.OpenReady(newCodexNativeFrontend(), nil)
 
-	// 1. Frame.QueuedMessages renders steering + follow-up items in dock header.
+	// 1. CodexState queued messages render steering + follow-up items in dock header.
+	queueState, err := json.Marshal(CodexState{
+		Model:            "gpt-5.3-codex",
+		Effort:           "high",
+		Goal:             "ship it",
+		Persistent:       true,
+		SteeringMessages: []string{"focus on tests"},
+		FollowUpMessages: []string{"summarize diff"},
+	})
+	if err != nil {
+		t.Fatalf("marshal CodexState: %v", err)
+	}
 	if err := host.Session().Apply(fe.Frame{
-		Ops: []fe.Op{{
-			Kind:   fe.Insert,
-			Region: fe.RegionDock,
-			ID:     "editor",
-			Index:  0,
-			Node:   fe.Editor{Sendable: true},
-		}},
-		QueuedMessages: &fe.QueuedMessages{
-			Steering:  []string{"focus on tests"},
-			FollowUps: []string{"summarize diff"},
+		Ops: []fe.Op{
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionDock,
+				ID:     "editor",
+				Index:  0,
+				Node:   fe.Editor{Sendable: true},
+			},
+			{
+				Kind:   fe.Insert,
+				Region: fe.RegionDock,
+				ID:     "footer",
+				Index:  1,
+				Node:   fe.Footer{ExtensionStatuses: []string{codexStatePrefix + string(queueState)}},
+			},
 		},
 	}); err != nil {
-		t.Fatalf("Apply QueuedMessages: %v", err)
+		t.Fatalf("Apply queued CodexState: %v", err)
 	}
 	var queueOps []any
-	host.Eventually("Frame.QueuedMessages rendered in dock header", func() bool {
+	host.Eventually("CodexState queued messages rendered in dock header", func() bool {
 		for _, f := range host.Frames() {
 			if o, ok := f.Body["ops"].([]any); ok {
 				queueOps = append(queueOps, o...)
@@ -748,7 +792,8 @@ func TestTernQueuedMessagesAndOverlayButtons(t *testing.T) {
 		}
 		raw, _ := json.Marshal(queueOps)
 		s := string(raw)
-		return strings.Contains(s, "focus on tests") && strings.Contains(s, "summarize diff")
+		return strings.Contains(s, "focus on tests") && strings.Contains(s, "summarize diff") &&
+			strings.Contains(s, "ship it") && strings.Contains(s, "Persistent")
 	})
 
 	// 2. Non-View capturing overlay gets real Confirm and Close buttons wired to Env.Act.

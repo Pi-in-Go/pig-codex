@@ -34,6 +34,7 @@ var (
 	ApprovalOnRequestPermRuleTemplate  = mustReadPromptAsset("approval_on_request_rule_request_permission.md")
 	ApprovalUnlessTrustedTemplate      = mustReadPromptAsset("approval_unless_trusted.md")
 	ApprovalNeverTemplate              = mustReadPromptAsset("approval_never.md")
+	ApprovalNeverFullAccessTemplate    = mustReadPromptAsset("approval_never_full_access.md")
 	ApprovedPrefixesTemplate           = mustReadPromptAsset("approved_prefixes.md")
 	CompactSummarizationPromptTemplate = mustReadPromptAsset("compact_prompt.md")
 	CompactSummaryPrefixTemplate       = mustReadPromptAsset("compact_summary_prefix.md")
@@ -137,6 +138,12 @@ func renderApprovalInstructions(opts PermissionsPromptOptions) string {
 	var sections []string
 	switch opts.ApprovalPolicy {
 	case ApprovalNever:
+		// codex-rs/prompts/src/permissions_instructions.rs (#66456, #66514):
+		// omit sandbox_permissions escalation guidance only when both disk and
+		// network access are unrestricted.
+		if opts.SandboxMode == SandboxDangerFullAccess && strings.TrimSpace(opts.NetworkAccess) == "enabled" {
+			return ApprovalNeverFullAccessTemplate
+		}
 		return ApprovalNeverTemplate
 	case ApprovalUntrusted:
 		sections = append(sections, ApprovalUnlessTrustedTemplate)
@@ -378,6 +385,33 @@ func writeXMLEscaped(b *strings.Builder, s string) {
 			b.WriteByte(s[i])
 		}
 	}
+}
+
+// RenderDeveloperInstructions wraps user/project developer_instructions in
+// upstream's <developer_instructions>...</developer_instructions> block.
+func RenderDeveloperInstructions(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	return "<developer_instructions>\n" + trimmed + "\n</developer_instructions>"
+}
+
+// RenderManagedDeveloperInstructions wraps enterprise managed_config.toml
+// developer_instructions and requirements.toml additional_developer_instructions
+// in upstream's <managed_developer_instructions>...</managed_developer_instructions> block.
+func RenderManagedDeveloperInstructions(managedDev, additionalReqDev string) string {
+	var parts []string
+	if t := strings.TrimSpace(managedDev); t != "" {
+		parts = append(parts, t)
+	}
+	if t := strings.TrimSpace(additionalReqDev); t != "" {
+		parts = append(parts, t)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "<managed_developer_instructions>\n" + strings.Join(parts, "\n\n") + "\n</managed_developer_instructions>"
 }
 
 // RenderAgentsUserInstructions wraps AGENTS.md content in upstream's
