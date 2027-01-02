@@ -63,3 +63,7 @@ go -C piglets/pig-codex/frontend test -count=1 ./...
 ## Upstream and license
 
 Unofficial Go port of [openai/codex](https://github.com/openai/codex); not affiliated with or endorsed by OpenAI. See [`LICENSE`](LICENSE), [`components/pig-codex/provenance.json`](components/pig-codex/provenance.json), and [`piglets/pig-codex/PARITY.md`](piglets/pig-codex/PARITY.md).
+
+## Trademark
+
+Pig is an independent project inspired by Pi. Pi is a trademark of Earendil Inc. Pig is not affiliated with, endorsed by, or sponsored by Earendil Inc.
