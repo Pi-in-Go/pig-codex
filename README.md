@@ -66,4 +66,4 @@ Unofficial Go port of [openai/codex](https://github.com/openai/codex); not affil
 
 ## Trademark
 
-PiG is an independent project inspired by Pi. Pi is a trademark of Earendil Inc. PiG is not affiliated with, endorsed by, or sponsored by Earendil Inc.
+Pig is an independent project inspired by Pi. Pi is a trademark of Earendil Inc. Pig is not affiliated with, endorsed by, or sponsored by Earendil Inc.
